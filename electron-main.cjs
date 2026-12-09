@@ -4,6 +4,7 @@ const path = require('node:path');
 
 function createWindow() {
   const win = new BrowserWindow({
+    fullscreen: true, // open covering the whole screen
     width: 960,
     height: 640,
     resizable: true,           // canvas scales with the window (see index.html)
