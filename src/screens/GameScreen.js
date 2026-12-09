@@ -14,6 +14,10 @@ import { CollisionSystem } from '../physics/CollisionSystem.js';
 import { HazardSystem } from '../physics/HazardSystem.js';
 import { Background, THEMES } from '../render/Background.js';
 import { Parallax, LAYER_SETS } from '../render/Parallax.js';
+import { Cutscene } from '../core/Cutscene.js';
+import { Lava } from '../render/Lava.js';
+import { LavaFalls } from '../render/LavaFalls.js';
+import { CAVE_INTRO, createIntroPose } from '../render/CaveIntro.js';
 
 export class GameScreen {
   /**
@@ -38,6 +42,29 @@ export class GameScreen {
     this.background = null;
     this.parallax = null;
     this.hasBoss = false; // true on levels with the skeleton boss in the background
+
+    // ---- Lava and the opening scene of the boss cave (timeline in CaveIntro.js) ----
+    this.lava = null; // null on levels without a `lava_pool` zone
+    this.lavaZone = null;
+    this.lavaRest = 0; // world y of the lava surface once the room has filled up
+    this.lavaMode = 0; // debug (V in the Z view): 0 no lava, 1 the pool, 2 the flooded room
+
+    this.lavaFalls = new LavaFalls(ctx); // gradient built once
+    this.fallsSpots = [
+      { x: 0, floorY: 0 },
+      { x: 0, floorY: 0 },
+    ]; // where the two streams pour: along the inner faces of the two side walls
+    this.fallsFlow = 0; // 0 to 1, how much lava the streams carry
+    this.ambientLevel = 1; // 1 = normal light, 0 = darkness (the intro fades it in)
+    this.bossBarAlpha = 0; // opacity of the boss health bar (placeholder: always full)
+    this.introPose = createIntroPose(); // reused every frame, nothing is allocated
+    this.introScene = new Cutscene(
+      [{ at: CAVE_INTRO.duration, run: () => this.finishIntro() }],
+      CAVE_INTRO.duration
+    );
+
+    // Pose of the skeleton, updated every frame and reused (nothing is allocated).
+    this.bossPose = { clock: 0, eyeLevel: 1, jawOpen: false, roar: 0, targetX: null, targetY: 0 };    
   }
 
   /**
@@ -247,4 +274,105 @@ export class GameScreen {
     this.parallax = new Parallax(viewHeight, LAYER_SETS[name] ?? LAYER_SETS.sunset);
     this.hasBoss = def.boss === true;
   }
+
+  /** Build the lava pool of the current level from its `lava_pool` zone (null when there is none). */
+  makeLava() {
+    const zone = this.level.getZone('lava_pool');
+    this.lavaZone = zone;
+    this.lava =
+      zone === null
+        ? null
+        : new Lava(this.ctx, {
+            x0: zone.x,
+            x1: zone.x + zone.width,
+            bottom: zone.y + zone.height,
+          });
+    this.lavaRest = zone === null ? 0 : zone.y + 64; // 64 px below the top of the zone
+    this.setLavaMode(0);
+  }
+
+  /**
+   * Debug: put the lava in one of three states. The cave intro animates `lava.level` instead.
+   * @param {number} mode 0 = no lava, 1 = the pool, 2 = the flooded room
+   */
+  setLavaMode(mode) {
+    this.lavaMode = mode;
+    const lava = this.lava;
+    if (lava === null) return;
+    const zone = this.lavaZone;
+    if (mode === 0) {
+      lava.level = lava.bottom; // empty
+    } else if (mode === 1) {
+      lava.x0 = zone.x; // just the pool between the ledges
+      lava.x1 = zone.x + zone.width;
+      lava.level = this.lavaRest;
+    } else {
+      lava.x0 = 0; // the whole room
+      lava.x1 = this.map.pixelWidth;
+      lava.level = zone.y - 48; // only something higher than this stays above the lava
+    }
+  }
+
+  /** Find where the two streams pour: the inner faces of the side walls, read on a row above the platforms. */
+  findFallsSpots() {
+    const map = this.map;
+    const ts = map.tileSize;
+    const row = 5;
+    let left = 0;
+    while (left < map.width && map.isSolid(left, row)) left++;
+    let right = map.width - 1;
+    while (right >= 0 && map.isSolid(right, row)) right--;
+    const columns = [left, right];
+    this.fallsSpots[0].x = left * ts + 42; // 42 = half the width of a full stream, so it runs along the wall
+    this.fallsSpots[1].x = (right + 1) * ts - 42;
+    for (let i = 0; i < 2; i++) {
+      // The stream ends on the first solid tile below the ceiling, or at the bottom of the map.
+      let r = 0;
+      while (r < map.height && !map.isSolid(columns[i], r)) r++;
+      this.fallsSpots[i].floorY = r * ts;
+    }
+  }
+
+  /**
+   * World y where a stream ends: the lava surface, or the ledge or floor if that is higher.
+   * @param {{floorY:number}} spot one of fallsSpots
+   */
+  fallsBottom(spot) {
+    const lava = this.lava;
+    return lava !== null && lava.active ? Math.min(spot.floorY, lava.level) : spot.floorY;
+  }
+
+  /** Start the opening scene of the boss cave. The player has no control until it ends. */
+  startIntro() {
+    this.findFallsSpots();
+    this.bossPose.eyeLevel = 0; // everything starts dark and quiet
+    this.bossPose.jawOpen = false;
+    this.bossPose.roar = 0;
+    this.fallsFlow = 0;
+    this.ambientLevel = 0;
+    this.bossBarAlpha = 0;
+    const lava = this.lava;
+    if (lava !== null) {
+      lava.x0 = this.lavaZone.x;
+      lava.x1 = this.lavaZone.x + this.lavaZone.width;
+      lava.level = lava.bottom; // empty: the scene raises it
+      lava.glow = 0;
+    }
+    this.introScene.start();
+  }
+
+  /** The scene is over: everything stays at its final value and the player gets control back. */
+  finishIntro() {
+    this.bossPose.eyeLevel = 1;
+    this.bossPose.jawOpen = false;
+    this.bossPose.roar = 0;
+    this.fallsFlow = 0;
+    this.ambientLevel = 1;
+    this.bossBarAlpha = 1;
+    const lava = this.lava;
+    if (lava !== null) {
+      lava.level = this.lavaRest;
+      lava.glow = 1;
+    }
+  }  
 }

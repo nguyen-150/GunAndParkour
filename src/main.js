@@ -17,9 +17,7 @@ import { Camera } from './render/Camera.js';
 import { Atmosphere } from './render/Atmosphere.js';
 import { BossBackdrop } from './render/BossBackdrop.js';
 import { Lighting } from './render/Lighting.js';
-import { Lava } from './render/Lava.js';
-import { LavaFalls } from './render/LavaFalls.js';
-import { CAVE_INTRO, createIntroPose, sampleIntro } from './render/CaveIntro.js';
+import { sampleIntro } from './render/CaveIntro.js';
 import { TracerSystem } from './render/TracerSystem.js';
 import { TuningPanel } from './render/TuningPanel.js';
 import { PlayerAnimator } from './render/PlayerAnimator.js';
@@ -95,7 +93,7 @@ let showZones = false; // debug view: press Z to draw the zones and the player's
 // Pose of the skeleton, updated every frame and reused (nothing is allocated). Debug keys, in the Z view:
 // E cycles the eye glow (0, 0.5, 1), J opens or closes the jaw, R makes it roar (pulse and shake),
 // L cycles the darkness of dark levels (1, 0.5, 0).
-const bossPose = { clock: 0, eyeLevel: 1, jawOpen: false, roar: 0, targetX: null, targetY: 0 };
+const bossPose = gameScreen.bossPose; // same object as the intro uses; the debug keys below write to it
 let lightStrength = 1;
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
@@ -105,8 +103,8 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyJ') bossPose.jawOpen = !bossPose.jawOpen;
   if (e.code === 'KeyR') bossPose.roar = bossPose.roar > 0 ? 0 : 1;
   if (e.code === 'KeyL') lightStrength = lightStrength <= 0 ? 1 : lightStrength - 0.5;
-  if (e.code === 'KeyV') setLavaMode((lavaMode + 1) % 3); // none, pool, flooded room
-  if (e.code === 'KeyI' && gameScreen.hasBoss) startIntro(); // replay the opening scene of the boss cave
+  if (e.code === 'KeyV') gameScreen.setLavaMode((gameScreen.lavaMode + 1) % 3); // none, pool, flooded room
+  if (e.code === 'KeyI' && gameScreen.hasBoss) gameScreen.startIntro(); // replay the opening scene of the boss cave
 });
 
 // ---- Scripted scene: stepping into the boss trigger (the hand pulls the player down) ----
@@ -175,18 +173,18 @@ function preloadNextLevel() {
 function applyLevel(result) {
   gameScreen.applyLevel(result); // level, map, collision, hazards, boss zone
   gameScreen.applyTheme(levels.definition(result.name), camera.viewHeight);
-  makeLava();
+  gameScreen.makeLava();
   weapon.map = gameScreen.map; // the weapon casts its pellet rays through the new map
   weapon.reset();
   animator.reset();
   player.respawn(gameScreen.level.spawnX, gameScreen.level.spawnY);
   // Boss levels open with a scripted scene; other levels reset what that scene controls.
   if (gameScreen.hasBoss) {
-    startIntro();
+    gameScreen.startIntro();
   } else {
-    ambientLevel = 1;
-    fallsFlow = 0;
-    bossBarAlpha = 0;
+    gameScreen.ambientLevel = 1;
+    gameScreen.fallsFlow = 0;
+    gameScreen.bossBarAlpha = 0;
   }
   console.log('Playing level:', gameScreen.currentName);
 }
@@ -197,110 +195,13 @@ let lavaZone = null;
 let lavaRest = 0; // world y of the lava surface once the room has filled up
 let lavaMode = 0; // debug (V in the Z view): 0 no lava, 1 the pool, 2 the flooded room
 
-/** Build the lava pool of the current level from its `lava_pool` zone (null when there is none). */
-function makeLava() {
-  lavaZone = gameScreen.level.getZone('lava_pool');  
-  lava =
-    lavaZone === null
-      ? null
-      : new Lava(ctx, {
-          x0: lavaZone.x,
-          x1: lavaZone.x + lavaZone.width,
-          bottom: lavaZone.y + lavaZone.height,
-        });
-  lavaRest = lavaZone === null ? 0 : lavaZone.y + 64; // 64 px below the top of the zone
-  setLavaMode(0);
-}
+gameScreen.makeLava(); // lava pool of the first level (null when it has none)
 
-/** Debug: put the lava in one of three states. The cave intro animates `lava.level` instead. */
-function setLavaMode(mode) {
-  lavaMode = mode;
-  if (lava === null) return;
-  if (mode === 0) {
-    lava.level = lava.bottom; // empty
-  } else if (mode === 1) {
-    lava.x0 = lavaZone.x; // just the pool between the ledges
-    lava.x1 = lavaZone.x + lavaZone.width;
-    lava.level = lavaRest;
-  } else {
-    lava.x0 = 0; // the whole room
-    lava.x1 = gameScreen.map.pixelWidth;    
-    lava.level = lavaZone.y - 48; // only something higher than this stays above the lava
-  }
-}
-makeLava();
-
-// ---- Opening scene of the boss cave (timeline in CaveIntro.js) ----
-const lavaFalls = new LavaFalls(ctx);
-const fallsSpots = [
-  { x: 0, floorY: 0 },
-  { x: 0, floorY: 0 },
-]; // where the two streams pour: along the inner faces of the two side walls
-let fallsFlow = 0; // 0 to 1, how much lava the streams carry
-let ambientLevel = 1; // 1 = normal light, 0 = darkness (the intro fades it in)
-let bossBarAlpha = 0; // opacity of the boss health bar (placeholder: always full)
-const introPose = createIntroPose(); // reused every frame, nothing is allocated
-const introScene = new Cutscene(
-  [{ at: CAVE_INTRO.duration, run: () => finishIntro() }],
-  CAVE_INTRO.duration
-);
-
-/** Find where the two streams pour: the inner faces of the side walls, read on a row above the platforms. */
-function findFallsSpots() {
-  const map = gameScreen.map;
-  const ts = map.tileSize;
-  const row = 5;
-  let left = 0;
-  while (left < map.width && map.isSolid(left, row)) left++;
-  let right = map.width - 1;
-  while (right >= 0 && map.isSolid(right, row)) right--;
-  const columns = [left, right];
-  fallsSpots[0].x = left * ts + 42; // 42 = half the width of a full stream, so it runs along the wall
-  fallsSpots[1].x = (right + 1) * ts - 42;
-  for (let i = 0; i < 2; i++) {
-    // The stream ends on the first solid tile below the ceiling, or at the bottom of the map.
-    let r = 0;
-    while (r < map.height && !map.isSolid(columns[i], r)) r++;
-    fallsSpots[i].floorY = r * ts;
-  }
-}
-
-/** World y where a stream ends: the lava surface, or the ledge or floor if that is higher. */
-function fallsBottom(spot) {
-  return lava !== null && lava.active ? Math.min(spot.floorY, lava.level) : spot.floorY;
-}
-
-/** Start the opening scene of the boss cave. The player has no control until it ends. */
-function startIntro() {
-  findFallsSpots();
-  bossPose.eyeLevel = 0; // everything starts dark and quiet
-  bossPose.jawOpen = false;
-  bossPose.roar = 0;
-  fallsFlow = 0;
-  ambientLevel = 0;
-  bossBarAlpha = 0;
-  if (lava !== null) {
-    lava.x0 = lavaZone.x;
-    lava.x1 = lavaZone.x + lavaZone.width;
-    lava.level = lava.bottom; // empty: the scene raises it
-    lava.glow = 0;
-  }
-  introScene.start();
-}
-
-/** The scene is over: everything stays at its final value and the player gets control back. */
-function finishIntro() {
-  bossPose.eyeLevel = 1;
-  bossPose.jawOpen = false;
-  bossPose.roar = 0;
-  fallsFlow = 0;
-  ambientLevel = 1;
-  bossBarAlpha = 1;
-  if (lava !== null) {
-    lava.level = lavaRest;
-    lava.glow = 1;
-  }
-}
+// ---- Opening scene of the boss cave: its state lives in GameScreen (timeline in CaveIntro.js) ----
+const lavaFalls = gameScreen.lavaFalls;
+const fallsSpots = gameScreen.fallsSpots;
+const introPose = gameScreen.introPose;
+const introScene = gameScreen.introScene;
 
 const aimHit = createRayHit(); // reused every frame, so aiming allocates nothing
 
@@ -418,7 +319,7 @@ const bossBackdrop = bossStrip === null ? null : new BossBackdrop(ctx, bossStrip
 
 /** Draw the scene. alpha is the fraction of a step left in the accumulator. */
 function render(alpha) {
-  const { map, level, tilesetImage, bossZone, theme, background, parallax, hasBoss } = gameScreen; // read-only for this frame
+  const { map, level, tilesetImage, bossZone, theme, background, parallax, hasBoss, lava } = gameScreen; // read-only for this frame
   // Follow the interpolated player position so the camera does not jitter.
   const px = player.prevX + (player.x - player.prevX) * alpha + player.width / 2;
   const py = player.prevY + (player.y - player.prevY) * alpha + player.height / 2;
@@ -434,16 +335,19 @@ function render(alpha) {
     bossPose.eyeLevel = s.eyeLevel;
     bossPose.jawOpen = s.jawOpen;
     bossPose.roar = s.roar;
-    fallsFlow = s.falls;
-    ambientLevel = s.ambient;
-    bossBarAlpha = s.hud;
+    gameScreen.fallsFlow = s.falls;
+    gameScreen.ambientLevel = s.ambient;
+    gameScreen.bossBarAlpha = s.hud;
     if (lava !== null) {
-      lava.level = lava.bottom - (lava.bottom - lavaRest) * s.lavaRise; // 0 = empty, 1 = resting level
+      lava.level = lava.bottom - (lava.bottom - gameScreen.lavaRest) * s.lavaRise; // 0 = empty, 1 = resting level
       lava.glow = s.glow;
     }
     introShakeX = Math.round(Math.sin(lavaClock * 90) * s.shake);
     introShakeY = Math.round(Math.cos(lavaClock * 70) * s.shake);
   }  
+
+  const { fallsFlow, ambientLevel, bossBarAlpha } = gameScreen; // read after the intro block above has written them
+
   // Scripted scene effects follow the interpolated scene time, so they stay smooth at any frame rate.
   const tl = GRAB_TIMELINE;
   const sceneT = grabScene.active ? grabScene.time + alpha * CONFIG.loop.fixedStep : 0;
@@ -483,7 +387,7 @@ function render(alpha) {
   if (lava !== null) lava.draw(ctx, lavaClock); // after the terrain, so rising lava covers the platforms
   if (hasBoss && fallsFlow > 0) {
     for (let i = 0; i < 2; i++) {
-      lavaFalls.draw(ctx, lavaClock, fallsSpots[i].x, 0, fallsBottom(fallsSpots[i]), fallsFlow);
+      lavaFalls.draw(ctx, lavaClock, fallsSpots[i].x, 0, gameScreen.fallsBottom(fallsSpots[i]), fallsFlow);
     }
   }
   gameScreen.drawGoalMarker(bossZone);
@@ -517,7 +421,7 @@ function render(alpha) {
     if (lava !== null) lava.addLights(lighting, camera, lavaClock);
     if (hasBoss && fallsFlow > 0) {
       for (let i = 0; i < 2; i++) {
-        lavaFalls.addLights(lighting, camera, lavaClock, fallsSpots[i].x, 0, fallsBottom(fallsSpots[i]), fallsFlow);
+        lavaFalls.addLights(lighting, camera, lavaClock, fallsSpots[i].x, 0, gameScreen.fallsBottom(fallsSpots[i]), fallsFlow);
       }
     }    
     if (hasBoss && bossBackdrop !== null) {
@@ -569,6 +473,6 @@ function render(alpha) {
 
 const tuningPanel = new TuningPanel(); // remembers start-up values for the Reset button
 tuningPanel.mount(); // press P in the game to show or hide it
-if (gameScreen.hasBoss) startIntro(); // useful when the game starts directly in a boss level (for testing)
+if (gameScreen.hasBoss) gameScreen.startIntro(); // useful when the game starts directly in a boss level (for testing)
 const game = new Game({ update, render });
 game.start();
