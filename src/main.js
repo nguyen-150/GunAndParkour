@@ -4,7 +4,6 @@
 
 import { CONFIG } from './config.js';
 import { Game } from './core/Game.js';
-import { Cutscene } from './core/Cutscene.js';
 import { GrabHand, GRAB_TIMELINE } from './render/GrabHand.js';
 import { InputHandler } from './core/InputHandler.js';
 import { Level } from './level/Level.js';
@@ -12,7 +11,6 @@ import { LevelManager } from './level/LevelManager.js';
 import { TmxLoader } from './level/TmxLoader.js';
 import { Player } from './entities/Player.js';
 import { Weapon } from './entities/Weapon.js';
-import { castRay, createRayHit } from './physics/Raycast.js';
 import { Camera } from './render/Camera.js';
 import { Atmosphere } from './render/Atmosphere.js';
 import { BossBackdrop } from './render/BossBackdrop.js';
@@ -22,6 +20,7 @@ import { TracerSystem } from './render/TracerSystem.js';
 import { TuningPanel } from './render/TuningPanel.js';
 import { PlayerAnimator } from './render/PlayerAnimator.js';
 import { GameScreen } from './screens/GameScreen.js';
+
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -107,39 +106,9 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyI' && gameScreen.hasBoss) gameScreen.startIntro(); // replay the opening scene of the boss cave
 });
 
-// ---- Scripted scene: stepping into the boss trigger (the hand pulls the player down) ----
-const noInput = { getMoveAxis: () => 0 }; // fake keyboard used while the player has no control
-const grabScene = new Cutscene(
-  [
-    {
-      at: GRAB_TIMELINE.restartAt, // the screen is fully black: switch levels now
-      run: () => {
-        if (preloadedLevel !== null) {
-          applyLevel(preloadedLevel);
-          preloadedLevel = null;
-        } else {
-          // No next level, or it did not load in time: just start this level again.
-          player.respawn(gameScreen.level.spawnX, gameScreen.level.spawnY);          
-          weapon.reset();
-          animator.reset();
-        }
-      },
-    },
-  ],
-  GRAB_TIMELINE.duration
-);
-
-/** Where the hand comes out of the ground: under the player, on the ground below him. */
-const grabSpot = { x: 0, groundY: 0 };
-
-/** Update grabSpot from the player's current position (a ray straight down finds the ground). */
-function trackGrabSpot() {
-  const cx = player.x + player.width / 2;
-  const feetY = player.y + player.height;
-  const hit = castRay(gameScreen.map, cx, feetY, 0, 1, 4096, aimHit);  
-  grabSpot.x = cx;
-  grabSpot.groundY = hit ? feetY + aimHit.distance : feetY;
-}
+// ---- Grab scene: its logic lives in GameScreen; render() below only reads these two ----
+const grabScene = gameScreen.grabScene;
+const grabSpot = gameScreen.grabSpot;
 
 // The spawn point in the .tmx marks the player's feet (middle of the bottom edge).
 const player = new Player(
@@ -149,45 +118,8 @@ const player = new Player(
 const tracers = new TracerSystem();
 const weapon = new Weapon(gameScreen.map, tracers); // map lets pellet rays stop at walls
 
-// ---- Moving to another level ----
-let preloadedLevel = null; // the next level, loaded in the background while the scene plays
-
-/** Start loading the next level (if there is one) so it is ready when the screen is black. */
-function preloadNextLevel() {
-  const next = levels.nextName(gameScreen.currentName);  
-  if (next === null) return;
-  preloadedLevel = null;
-  levels
-    .load(next)
-    .then((result) => {
-      preloadedLevel = result;
-    })
-    .catch((err) => console.warn('Next level not loaded:', err.message));
-}
-
-/**
- * Switch the game to a loaded level: rebuild everything that depends on the
- * map, and put the player at the new spawn point with a fresh weapon.
- * @param {{name:string, level:Level, image:HTMLImageElement}} result from LevelManager.load()
- */
-function applyLevel(result) {
-  gameScreen.applyLevel(result); // level, map, collision, hazards, boss zone
-  gameScreen.applyTheme(levels.definition(result.name), camera.viewHeight);
-  gameScreen.makeLava();
-  weapon.map = gameScreen.map; // the weapon casts its pellet rays through the new map
-  weapon.reset();
-  animator.reset();
-  player.respawn(gameScreen.level.spawnX, gameScreen.level.spawnY);
-  // Boss levels open with a scripted scene; other levels reset what that scene controls.
-  if (gameScreen.hasBoss) {
-    gameScreen.startIntro();
-  } else {
-    gameScreen.ambientLevel = 1;
-    gameScreen.fallsFlow = 0;
-    gameScreen.bossBarAlpha = 0;
-  }
-  console.log('Playing level:', gameScreen.currentName);
-}
+// Hand the objects created above over to the screen, which now runs the simulation.
+gameScreen.bind({ camera, input, player, weapon, tracers, animator, levels });
 
 // ---- Lava (levels with a `lava_pool` rectangle in Tiled) ----
 let lava = null;
@@ -202,62 +134,6 @@ const lavaFalls = gameScreen.lavaFalls;
 const fallsSpots = gameScreen.fallsSpots;
 const introPose = gameScreen.introPose;
 const introScene = gameScreen.introScene;
-
-const aimHit = createRayHit(); // reused every frame, so aiming allocates nothing
-
-/** Advance the simulation by one fixed step of dt seconds. */
-function update(dt) {
-  weapon.update(dt);
-  tracers.update(dt);
-
-  // Dead: only count the respawn delay down, then come back with a fresh weapon.
-  if (player.dead) {
-    player.update(dt, input, gameScreen.collision);
-    if (player.canRespawn) {
-      player.respawn(gameScreen.level.spawnX, gameScreen.level.spawnY);      
-      weapon.reset();
-      animator.reset();
-    }
-    return;
-  }
-
-  // Scripted scenes: no input, no firing, and nothing can kill the player.
-  if (grabScene.active || introScene.active) {
-    if (grabScene.active) {
-      grabScene.update(dt);
-      // Until the hand appears, follow the player so it rises exactly where he ended up (he may still slide or fall).
-      if (grabScene.time < GRAB_TIMELINE.rise[0]) trackGrabSpot();
-    }
-    if (introScene.active) introScene.update(dt);
-    player.update(dt, noInput, gameScreen.collision);    
-    animator.update(dt, player);
-    return;
-  }
-  
-  // Fire before moving the player, so the recoil is applied in this very step.
-  if (input.mouseDown) {
-    const dx = camera.screenToWorldX(input.mouseX) - weapon.handX(player);
-    const dy = camera.screenToWorldY(input.mouseY) - weapon.handY(player);
-    if (weapon.fire(player, dx, dy)) animator.onShot();
-  }
-
-  player.update(dt, input, gameScreen.collision);
-  animator.update(dt, player); // after the move, so it sees the resolved position
-
-  // Check after moving and collision, so the position is already resolved.
-  if (gameScreen.hazards.check(player) !== 0) player.die();
-
-  // Boss trigger: start the scripted scene the moment the player steps into the zone.
-  if (gameScreen.bossZone !== null && !player.dead) {
-    const inside = gameScreen.level.overlapsZone('boss_trigger', player);
-    if (inside && !gameScreen.wasInsideBossZone) {
-      grabScene.start();
-      trackGrabSpot(); // where the hand will come out of the ground
-      preloadNextLevel(); // load the next level while the scene plays
-    }
-    gameScreen.wasInsideBossZone = inside;
-  }  
-}
 
 /** Load one image and wait until it can be drawn. */
 async function loadImage(url) {
@@ -474,5 +350,5 @@ function render(alpha) {
 const tuningPanel = new TuningPanel(); // remembers start-up values for the Reset button
 tuningPanel.mount(); // press P in the game to show or hide it
 if (gameScreen.hasBoss) gameScreen.startIntro(); // useful when the game starts directly in a boss level (for testing)
-const game = new Game({ update, render });
+const game = new Game({ update: (dt) => gameScreen.update(dt), render });
 game.start();
