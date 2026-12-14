@@ -540,8 +540,8 @@ export class GameScreen {
     animator.update(dt, player); // after the move, so it sees the resolved position
 
     // Check after moving and collision, so the position is already resolved.
-    if (this.hazards.check(player) !== 0) player.die();
-
+    if (this.hazards.check(player) !== 0 || (this.lava !== null && this.lava.overlaps(player))) player.die();
+    
     // Boss trigger: start the scripted scene the moment the player steps into the zone.
     if (this.bossZone !== null && !player.dead) {
       const inside = this.level.overlapsZone('boss_trigger', player);
