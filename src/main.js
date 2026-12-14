@@ -1,30 +1,25 @@
 // src/main.js
 // Entry point loaded by index.html. It only wires things together;
-// no game rules live here.
+// no game rules live here (they are in screens/GameScreen.js).
 
 import { CONFIG } from './config.js';
 import { Game } from './core/Game.js';
-import { GrabHand, GRAB_TIMELINE } from './render/GrabHand.js';
+import { GrabHand } from './render/GrabHand.js';
 import { InputHandler } from './core/InputHandler.js';
-import { Level } from './level/Level.js';
 import { LevelManager } from './level/LevelManager.js';
 import { TmxLoader } from './level/TmxLoader.js';
 import { Player } from './entities/Player.js';
 import { Weapon } from './entities/Weapon.js';
 import { Camera } from './render/Camera.js';
-import { Atmosphere } from './render/Atmosphere.js';
 import { BossBackdrop } from './render/BossBackdrop.js';
-import { Lighting } from './render/Lighting.js';
-import { sampleIntro } from './render/CaveIntro.js';
 import { TracerSystem } from './render/TracerSystem.js';
 import { TuningPanel } from './render/TuningPanel.js';
 import { PlayerAnimator } from './render/PlayerAnimator.js';
 import { GameScreen } from './screens/GameScreen.js';
 
-
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-const gameScreen = new GameScreen(ctx, canvas); // drawing helpers are moving here (task A0)
+const gameScreen = new GameScreen(ctx, canvas);
 
 // Fixed view height, view width follows the window aspect ratio (see Camera).
 const camera = new Camera(
@@ -49,11 +44,6 @@ function resizeCanvas() {
 }
 resizeCanvas();
 window.addEventListener('resize', resizeCanvas);
-const atmosphere = new Atmosphere(ctx); // mist and vignette gradients are created once, here
-// Dark levels (the cave): a light map is multiplied over the scene. The ambient light is
-// deliberately not black, so the platforms stay visible until lava lights the room.
-const lighting = new Lighting(undefined, '90, 62, 82');
-const eyePos = { x: 0, y: 0 }; // reused, so lighting the eyes allocates nothing
 
 // ---- Levels: loaded by name, so the game can move from one level to the next ----
 const levels = new LevelManager(
@@ -87,28 +77,23 @@ gameScreen.applyTheme(levels.definition(gameScreen.currentName), camera.viewHeig
 const input = new InputHandler();
 input.attach(canvas);
 const animator = new PlayerAnimator(); // squash, lean and gun kick values
-let showZones = false; // debug view: press Z to draw the zones and the player's hitbox
 
-// Pose of the skeleton, updated every frame and reused (nothing is allocated). Debug keys, in the Z view:
+// Debug keys. Z shows the zones and the player's hitbox; in that view:
 // E cycles the eye glow (0, 0.5, 1), J opens or closes the jaw, R makes it roar (pulse and shake),
-// L cycles the darkness of dark levels (1, 0.5, 0).
-const bossPose = gameScreen.bossPose; // same object as the intro uses; the debug keys below write to it
-let lightStrength = 1;
+// L cycles the darkness of dark levels (1, 0.5, 0), V cycles the lava (none, pool, flooded room),
+// I replays the opening scene of the boss cave.
 window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
-  if (e.code === 'KeyZ') showZones = !showZones;
-  if (!showZones) return; // the boss test keys work only in the debug view
-  if (e.code === 'KeyE') bossPose.eyeLevel = bossPose.eyeLevel >= 1 ? 0 : bossPose.eyeLevel + 0.5;
-  if (e.code === 'KeyJ') bossPose.jawOpen = !bossPose.jawOpen;
-  if (e.code === 'KeyR') bossPose.roar = bossPose.roar > 0 ? 0 : 1;
-  if (e.code === 'KeyL') lightStrength = lightStrength <= 0 ? 1 : lightStrength - 0.5;
-  if (e.code === 'KeyV') gameScreen.setLavaMode((gameScreen.lavaMode + 1) % 3); // none, pool, flooded room
-  if (e.code === 'KeyI' && gameScreen.hasBoss) gameScreen.startIntro(); // replay the opening scene of the boss cave
+  if (e.code === 'KeyZ') gameScreen.showZones = !gameScreen.showZones;
+  if (!gameScreen.showZones) return; // the boss test keys work only in the debug view
+  const pose = gameScreen.bossPose;
+  if (e.code === 'KeyE') pose.eyeLevel = pose.eyeLevel >= 1 ? 0 : pose.eyeLevel + 0.5;
+  if (e.code === 'KeyJ') pose.jawOpen = !pose.jawOpen;
+  if (e.code === 'KeyR') pose.roar = pose.roar > 0 ? 0 : 1;
+  if (e.code === 'KeyL') gameScreen.lightStrength = gameScreen.lightStrength <= 0 ? 1 : gameScreen.lightStrength - 0.5;
+  if (e.code === 'KeyV') gameScreen.setLavaMode((gameScreen.lavaMode + 1) % 3);
+  if (e.code === 'KeyI' && gameScreen.hasBoss) gameScreen.startIntro();
 });
-
-// ---- Grab scene: its logic lives in GameScreen; render() below only reads these two ----
-const grabScene = gameScreen.grabScene;
-const grabSpot = gameScreen.grabSpot;
 
 // The spawn point in the .tmx marks the player's feet (middle of the bottom edge).
 const player = new Player(
@@ -118,23 +103,11 @@ const player = new Player(
 const tracers = new TracerSystem();
 const weapon = new Weapon(gameScreen.map, tracers); // map lets pellet rays stop at walls
 
-// Hand the objects created above over to the screen, which now runs the simulation.
+// Hand the objects created above over to the screen, which runs the simulation.
 gameScreen.bind({ camera, input, player, weapon, tracers, animator, levels });
-
-// ---- Lava (levels with a `lava_pool` rectangle in Tiled) ----
-let lava = null;
-let lavaZone = null;
-let lavaRest = 0; // world y of the lava surface once the room has filled up
-let lavaMode = 0; // debug (V in the Z view): 0 no lava, 1 the pool, 2 the flooded room
-
 gameScreen.makeLava(); // lava pool of the first level (null when it has none)
 
-// ---- Opening scene of the boss cave: its state lives in GameScreen (timeline in CaveIntro.js) ----
-const lavaFalls = gameScreen.lavaFalls;
-const fallsSpots = gameScreen.fallsSpots;
-const introPose = gameScreen.introPose;
-const introScene = gameScreen.introScene;
-
+// ---- Pictures. All optional: the game still runs without them. ----
 /** Load one image and wait until it can be drawn. */
 async function loadImage(url) {
   const image = new Image();
@@ -143,212 +116,38 @@ async function loadImage(url) {
   return image;
 }
 
-// The game still runs without the player picture (a rectangle is drawn instead).
-let playerSprite = null;
-try {
-  playerSprite = await loadImage('./assets/sprites/player.png');
-} catch (err) {
-  console.warn('Player sprite not loaded, drawing a rectangle instead:', err.message);
-}
-
-// Run animation strip: frames side by side. Optional, the standing sprite is used without it.
-let runStrip = null;
-try {
-  runStrip = await loadImage('./assets/sprites/player-run.png');
-} catch (err) {
-  console.warn('Run strip not loaded, using the standing sprite while running:', err.message);
-}
-
-// Air poses: rising and falling frames side by side. Optional, like the run strip.
-let airStrip = null;
-try {
-  airStrip = await loadImage('./assets/sprites/player-air.png');
-} catch (err) {
-  console.warn('Air strip not loaded, using the standing sprite in the air:', err.message);
-}
-
-let gunSprite = null;
-try {
-  gunSprite = await loadImage('./assets/sprites/gun.png');
-} catch (err) {
-  console.warn('Gun sprite not loaded, the gun will not be drawn:', err.message);
-}
-
-// The skeleton's hand for the grab scene. Optional: the scene still plays without it.
-let handStrip = null;
-try {
-  handStrip = await loadImage('./assets/sprites/boss-hands.png');
-} catch (err) {
-  console.warn('Hand sprite not loaded, the grab scene will have no hand:', err.message);
-}
-const grabHand = handStrip === null ? null : new GrabHand(handStrip);
-
-// The skeleton boss for levels flagged `boss: true`. Optional: the level plays without it.
-const BOSS_BOTTOM = 570; // world y of the bottom edge of the skeleton picture
-let bossStrip = null;
-try {
-  bossStrip = await loadImage('./assets/sprites/boss-head.png');
-} catch (err) {
-  console.warn('Boss picture not loaded, the cave will have no skeleton:', err.message);
-}
-const bossBackdrop = bossStrip === null ? null : new BossBackdrop(ctx, bossStrip);
-
-/** Draw the scene. alpha is the fraction of a step left in the accumulator. */
-function render(alpha) {
-  const { map, level, tilesetImage, bossZone, theme, background, parallax, hasBoss, lava } = gameScreen; // read-only for this frame
-  // Follow the interpolated player position so the camera does not jitter.
-  const px = player.prevX + (player.x - player.prevX) * alpha + player.width / 2;
-  const py = player.prevY + (player.y - player.prevY) * alpha + player.height / 2;
-  camera.follow(px, py, map.pixelWidth, map.pixelHeight);
-  const lavaClock = performance.now() / 1000; // visual only: ripples and flicker
-
-  // Opening scene of the boss cave: sample the timeline at the interpolated scene time and
-  // apply it to the eyes, the jaw, the streams, the lava, the light and the health bar.
-  let introShakeX = 0;
-  let introShakeY = 0;
-  if (introScene.active) {
-    const s = sampleIntro(introScene.time + alpha * CONFIG.loop.fixedStep, introPose);
-    bossPose.eyeLevel = s.eyeLevel;
-    bossPose.jawOpen = s.jawOpen;
-    bossPose.roar = s.roar;
-    gameScreen.fallsFlow = s.falls;
-    gameScreen.ambientLevel = s.ambient;
-    gameScreen.bossBarAlpha = s.hud;
-    if (lava !== null) {
-      lava.level = lava.bottom - (lava.bottom - gameScreen.lavaRest) * s.lavaRise; // 0 = empty, 1 = resting level
-      lava.glow = s.glow;
-    }
-    introShakeX = Math.round(Math.sin(lavaClock * 90) * s.shake);
-    introShakeY = Math.round(Math.cos(lavaClock * 70) * s.shake);
-  }  
-
-  const { fallsFlow, ambientLevel, bossBarAlpha } = gameScreen; // read after the intro block above has written them
-
-  // Scripted scene effects follow the interpolated scene time, so they stay smooth at any frame rate.
-  const tl = GRAB_TIMELINE;
-  const sceneT = grabScene.active ? grabScene.time + alpha * CONFIG.loop.fixedStep : 0;
-  let shakeX = 0;
-  let shakeY = 0;
-  let fade = 0; // 0 = clear, 1 = black
-  if (grabScene.active) {
-    // Rumble: ramps up at the start and dies away before the fade completes.
-    const strength =
-      5 * grabScene.progress(0, tl.shakeIn, sceneT) * (1 - grabScene.progress(tl.shakeOut[0], tl.shakeOut[1], sceneT));
-    const clock = performance.now() / 1000; // visual only, does not touch the simulation
-    shakeX = Math.round(Math.sin(clock * 90) * strength);
-    shakeY = Math.round(Math.cos(clock * 70) * strength);
-    fade =
-      sceneT < tl.restartAt
-        ? grabScene.progress(tl.fadeOut[0], tl.fadeOut[1], sceneT)
-        : 1 - grabScene.progress(tl.fadeIn[0], tl.fadeIn[1], sceneT);
-  }
-  // From the moment the fist closes until the restart, the player is inside the hand.
-  const playerGrabbed = grabScene.active && sceneT >= tl.grabAt && sceneT < tl.restartAt;
-  ctx.save();
-  ctx.translate(shakeX + introShakeX, shakeY + introShakeY); // the whole picture shakes; the HUD and the fade are drawn after restore  
-  background.draw(ctx, camera); // sky and sun, after camera.follow so the sun drifts with it
-  parallax.draw(ctx, camera); // mountains between the sky and the world  
-  if (theme.mist) atmosphere.drawMist(ctx, camera); // haze at the horizon, behind the terrain
-
-  // World space: everything here is shifted by the camera position.
-  ctx.save();
-  ctx.translate(-camera.x, -camera.y);
-  if (hasBoss && bossBackdrop !== null) {
-    // Behind the terrain, in front of the far parallax layers.
-    bossPose.clock = performance.now() / 1000; // visual only
-    bossPose.targetX = px; // the eyes follow the player (interpolated position, world space)
-    bossPose.targetY = py;
-    bossBackdrop.draw(ctx, map.pixelWidth / 2, BOSS_BOTTOM, bossPose);  }
-  gameScreen.drawTiles(level, tilesetImage, camera);
-  if (lava !== null) lava.draw(ctx, lavaClock); // after the terrain, so rising lava covers the platforms
-  if (hasBoss && fallsFlow > 0) {
-    for (let i = 0; i < 2; i++) {
-      lavaFalls.draw(ctx, lavaClock, fallsSpots[i].x, 0, gameScreen.fallsBottom(fallsSpots[i]), fallsFlow);
-    }
-  }
-  gameScreen.drawGoalMarker(bossZone);
-  if (showZones) gameScreen.drawZones(level, player);
-  ctx.imageSmoothingEnabled = false; // keep pixel art crisp (resizing the canvas resets this)
-  const facing = camera.screenToWorldX(input.mouseX) < px ? -1 : 1; // face the mouse
-  if (!playerGrabbed) player.render(ctx, alpha, playerSprite, facing, runStrip, airStrip, animator);  // One hand position and one aim angle per frame, shared by the gun picture and
-  // the aim line. Both use the interpolated position, so neither jitters.
-  const handX = Math.round(px);
-  // The hand sinks with the landing squash, so the gun stays on the body.
-  const handY = Math.round(py + player.height / 2 - CONFIG.gun.mountHeight * animator.scaleY);
-  const aimAngle = Math.atan2(
-    camera.screenToWorldY(input.mouseY) - handY,
-    camera.screenToWorldX(input.mouseX) - handX
-  );
-  if (gunSprite !== null && !player.dead && !playerGrabbed) gameScreen.drawGun(gunSprite, animator, handX, handY, aimAngle);
-
-  tracers.render(ctx);
-  if (!player.dead && !grabScene.active) gameScreen.drawAim(map, handX, handY, aimAngle);
-
-  // The skeleton's hand is drawn last in the world, so it is in front of the player and the gun.
-  if (grabHand !== null && grabScene.active) {
-    grabHand.draw(ctx, sceneT, grabSpot.x, grabSpot.groundY, grabSpot.groundY - player.height / 2);
-  }
-  ctx.restore();
-  ctx.restore(); // end of the shaken part of the picture
-
-    // Dark levels: a light map (ambient darkness plus colored lights) is multiplied over the scene.
-  if (theme.dark) {
-    lighting.begin(canvas.width, canvas.height, ambientLevel);
-    if (lava !== null) lava.addLights(lighting, camera, lavaClock);
-    if (hasBoss && fallsFlow > 0) {
-      for (let i = 0; i < 2; i++) {
-        lavaFalls.addLights(lighting, camera, lavaClock, fallsSpots[i].x, 0, gameScreen.fallsBottom(fallsSpots[i]), fallsFlow);
-      }
-    }    
-    if (hasBoss && bossBackdrop !== null) {
-      // Both eyes shine with the same flicker as their drawing.
-      const brightness = bossBackdrop.eyeBrightness(bossPose.clock, bossPose.eyeLevel);
-      for (let i = 0; i < 2; i++) {
-        bossBackdrop.eyePosition(i, map.pixelWidth / 2, BOSS_BOTTOM, eyePos);
-        lighting.addLight('eye', eyePos.x - camera.x, eyePos.y - camera.y, 260, brightness);
-      }
-    }
-    if (!player.dead && !playerGrabbed) {
-      lighting.addLight('warm', px - camera.x, py - camera.y, 130, 0.85); // a small light around the player
-    }
-    lighting.end(ctx, lightStrength);
-  }
-
-  atmosphere.drawVignette(ctx, camera); // dark edges over the world, under the HUD text
-  gameScreen.drawBossBar(bossBarAlpha); // the boss health bar fades in at the end of the cave intro  // Screen space: the HUD stays fixed on the screen.
-  ctx.fillStyle = '#f2f2f2';
-  ctx.font = '14px sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText(
-    `onGround: ${player.onGround}   vx: ${player.vx.toFixed(0)}   vy: ${player.vy.toFixed(0)}`,
-    40,
-    52
-  );
-  ctx.fillText(
-    `weapon: ${weapon.state.name}   reload: ${weapon.reloadTimer.toFixed(2)}s`,
-    40,
-    72
-  );
-  
-  // Death notice (screen space) until the player respawns.
-  if (player.dead) {
-    ctx.fillStyle = '#ff6b6b';
-    ctx.font = 'bold 32px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('YOU DIED', canvas.width / 2, canvas.height / 2);
-    ctx.textAlign = 'left';
-  }  
-  // Fade to black during the scripted scene (drawn last, over everything).
-  if (fade > 0) {
-    ctx.globalAlpha = fade;
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.globalAlpha = 1;
+/** @returns {Promise<HTMLImageElement|null>} the picture, or null (with a warning) if it fails to load */
+async function loadOptional(url, fallbackNote) {
+  try {
+    return await loadImage(url);
+  } catch (err) {
+    console.warn(`${url} not loaded, ${fallbackNote}:`, err.message);
+    return null;
   }
 }
+
+const playerSprite = await loadOptional('./assets/sprites/player.png', 'drawing a rectangle instead');
+const runStrip = await loadOptional('./assets/sprites/player-run.png', 'using the standing sprite while running');
+const airStrip = await loadOptional('./assets/sprites/player-air.png', 'using the standing sprite in the air');
+const gunSprite = await loadOptional('./assets/sprites/gun.png', 'the gun will not be drawn');
+const handStrip = await loadOptional('./assets/sprites/boss-hands.png', 'the grab scene will have no hand');
+const bossStrip = await loadOptional('./assets/sprites/boss-head.png', 'the cave will have no skeleton');
+
+gameScreen.setAssets({
+  playerSprite,
+  runStrip,
+  airStrip,
+  gunSprite,
+  grabHand: handStrip === null ? null : new GrabHand(handStrip),
+  bossBackdrop: bossStrip === null ? null : new BossBackdrop(ctx, bossStrip),
+});
 
 const tuningPanel = new TuningPanel(); // remembers start-up values for the Reset button
 tuningPanel.mount(); // press P in the game to show or hide it
 if (gameScreen.hasBoss) gameScreen.startIntro(); // useful when the game starts directly in a boss level (for testing)
-const game = new Game({ update: (dt) => gameScreen.update(dt), render });
+
+const game = new Game({
+  update: (dt) => gameScreen.update(dt),
+  render: (alpha) => gameScreen.render(alpha),
+});
 game.start();
