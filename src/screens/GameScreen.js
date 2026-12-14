@@ -19,6 +19,11 @@ import { Lava } from '../render/Lava.js';
 import { LavaFalls } from '../render/LavaFalls.js';
 import { CAVE_INTRO, createIntroPose } from '../render/CaveIntro.js';
 import { GRAB_TIMELINE } from '../render/GrabHand.js';
+import { Atmosphere } from '../render/Atmosphere.js';
+import { Lighting } from '../render/Lighting.js';
+import { sampleIntro } from '../render/CaveIntro.js';
+
+const BOSS_BOTTOM = 570; // world y of the bottom edge of the skeleton picture
 
 export class GameScreen {
   /**
@@ -63,6 +68,25 @@ export class GameScreen {
       [{ at: CAVE_INTRO.duration, run: () => this.finishIntro() }],
       CAVE_INTRO.duration
     );
+    
+    // ---- Drawing helpers and debug switches ----
+    this.atmosphere = new Atmosphere(ctx); // mist and vignette gradients are created once, here
+    // Dark levels (the cave): a light map is multiplied over the scene. The ambient light is
+    // deliberately not black, so the platforms stay visible until lava lights the room.
+    this.lighting = new Lighting(undefined, '90, 62, 82');
+    this.eyePos = { x: 0, y: 0 }; // reused, so lighting the eyes allocates nothing
+    this.showZones = false; // debug view (Z): zones and the player's hitbox
+    this.lightStrength = 1; // debug (L): darkness of dark levels, 1 / 0.5 / 0
+
+    // Pictures and helpers made from them; filled by setAssets(). All optional.
+    this.assets = {
+      playerSprite: null,
+      runStrip: null,
+      airStrip: null,
+      gunSprite: null,
+      grabHand: null,
+      bossBackdrop: null,
+    };
 
     // Pose of the skeleton, updated every frame and reused (nothing is allocated).
     this.bossPose = { clock: 0, eyeLevel: 1, jawOpen: false, roar: 0, targetX: null, targetY: 0 };  
@@ -527,6 +551,184 @@ export class GameScreen {
         this.preloadNextLevel(); // load the next level while the scene plays
       }
       this.wasInsideBossZone = inside;
+    }
+  }
+  
+  /**
+   * Give the screen the pictures (and the objects built from them) loaded by main.js.
+   * Any of them may be null: the game then draws a fallback or skips that part.
+   * @param {{playerSprite:?HTMLImageElement, runStrip:?HTMLImageElement, airStrip:?HTMLImageElement,
+   *   gunSprite:?HTMLImageElement, grabHand:?object, bossBackdrop:?object}} assets
+   */
+  setAssets(assets) {
+    this.assets = assets;
+  }
+
+  /**
+   * Draw the whole scene. Reads the state only; nothing here changes the simulation
+   * (the intro block writes the visual values of the cave scene, as before).
+   * @param {number} alpha fraction of a step left in the accumulator, [0, 1)
+   */
+  render(alpha) {
+    const { ctx, canvas, camera, player, input, animator, weapon, tracers } = this; // never replaced
+    const { grabScene, introScene, introPose, bossPose, lavaFalls, fallsSpots, grabSpot, atmosphere, lighting, eyePos } = this;
+    const { map, level, tilesetImage, bossZone, theme, background, parallax, hasBoss, lava } = this; // read-only for this frame
+    const { playerSprite, runStrip, airStrip, gunSprite, grabHand, bossBackdrop } = this.assets;
+
+    // Follow the interpolated player position so the camera does not jitter.
+    const px = player.prevX + (player.x - player.prevX) * alpha + player.width / 2;
+    const py = player.prevY + (player.y - player.prevY) * alpha + player.height / 2;
+    camera.follow(px, py, map.pixelWidth, map.pixelHeight);
+    const lavaClock = performance.now() / 1000; // visual only: ripples and flicker
+
+    // Opening scene of the boss cave: sample the timeline at the interpolated scene time and
+    // apply it to the eyes, the jaw, the streams, the lava, the light and the health bar.
+    let introShakeX = 0;
+    let introShakeY = 0;
+    if (introScene.active) {
+      const s = sampleIntro(introScene.time + alpha * CONFIG.loop.fixedStep, introPose);
+      bossPose.eyeLevel = s.eyeLevel;
+      bossPose.jawOpen = s.jawOpen;
+      bossPose.roar = s.roar;
+      this.fallsFlow = s.falls;
+      this.ambientLevel = s.ambient;
+      this.bossBarAlpha = s.hud;
+      if (lava !== null) {
+        lava.level = lava.bottom - (lava.bottom - this.lavaRest) * s.lavaRise; // 0 = empty, 1 = resting level
+        lava.glow = s.glow;
+      }
+      introShakeX = Math.round(Math.sin(lavaClock * 90) * s.shake);
+      introShakeY = Math.round(Math.cos(lavaClock * 70) * s.shake);
+    }
+    const { fallsFlow, ambientLevel, bossBarAlpha } = this; // read after the intro block above has written them
+
+    // Scripted scene effects follow the interpolated scene time, so they stay smooth at any frame rate.
+    const tl = GRAB_TIMELINE;
+    const sceneT = grabScene.active ? grabScene.time + alpha * CONFIG.loop.fixedStep : 0;
+    let shakeX = 0;
+    let shakeY = 0;
+    let fade = 0; // 0 = clear, 1 = black
+    if (grabScene.active) {
+      // Rumble: ramps up at the start and dies away before the fade completes.
+      const strength =
+        5 * grabScene.progress(0, tl.shakeIn, sceneT) * (1 - grabScene.progress(tl.shakeOut[0], tl.shakeOut[1], sceneT));
+      const clock = performance.now() / 1000; // visual only, does not touch the simulation
+      shakeX = Math.round(Math.sin(clock * 90) * strength);
+      shakeY = Math.round(Math.cos(clock * 70) * strength);
+      fade =
+        sceneT < tl.restartAt
+          ? grabScene.progress(tl.fadeOut[0], tl.fadeOut[1], sceneT)
+          : 1 - grabScene.progress(tl.fadeIn[0], tl.fadeIn[1], sceneT);
+    }
+    // From the moment the fist closes until the restart, the player is inside the hand.
+    const playerGrabbed = grabScene.active && sceneT >= tl.grabAt && sceneT < tl.restartAt;
+
+    ctx.save();
+    ctx.translate(shakeX + introShakeX, shakeY + introShakeY); // the whole picture shakes; the HUD and the fade are drawn after restore
+    background.draw(ctx, camera); // sky and sun, after camera.follow so the sun drifts with it
+    parallax.draw(ctx, camera); // mountains between the sky and the world
+    if (theme.mist) atmosphere.drawMist(ctx, camera); // haze at the horizon, behind the terrain
+    ctx.restore(); // end of the shaken part of the picture
+
+    // World space: everything here is shifted by the camera position.
+    ctx.save();
+    ctx.translate(-camera.x, -camera.y);
+    if (hasBoss && bossBackdrop !== null) {
+      // Behind the terrain, in front of the far parallax layers.
+      bossPose.clock = performance.now() / 1000; // visual only
+      bossPose.targetX = px; // the eyes follow the player (interpolated position, world space)
+      bossPose.targetY = py;
+      bossBackdrop.draw(ctx, map.pixelWidth / 2, BOSS_BOTTOM, bossPose);
+    }
+    this.drawTiles(level, tilesetImage, camera);
+    if (lava !== null) lava.draw(ctx, lavaClock); // after the terrain, so rising lava covers the platforms
+    if (hasBoss && fallsFlow > 0) {
+      for (let i = 0; i < 2; i++) {
+        lavaFalls.draw(ctx, lavaClock, fallsSpots[i].x, 0, this.fallsBottom(fallsSpots[i]), fallsFlow);
+      }
+    }
+    this.drawGoalMarker(bossZone);
+    if (this.showZones) this.drawZones(level, player);
+    ctx.imageSmoothingEnabled = false; // keep pixel art crisp (resizing the canvas resets this)
+    const facing = camera.screenToWorldX(input.mouseX) < px ? -1 : 1; // face the mouse
+    if (!playerGrabbed) player.render(ctx, alpha, playerSprite, facing, runStrip, airStrip, animator);
+
+    // One hand position and one aim angle per frame, shared by the gun picture and
+    // the aim line. Both use the interpolated position, so neither jitters.
+    const handX = Math.round(px);
+    // The hand sinks with the landing squash, so the gun stays on the body.
+    const handY = Math.round(py + player.height / 2 - CONFIG.gun.mountHeight * animator.scaleY);
+    const aimAngle = Math.atan2(
+      camera.screenToWorldY(input.mouseY) - handY,
+      camera.screenToWorldX(input.mouseX) - handX
+    );
+    if (gunSprite !== null && !player.dead && !playerGrabbed) this.drawGun(gunSprite, animator, handX, handY, aimAngle);
+
+    tracers.render(ctx);
+    if (!player.dead && !grabScene.active) this.drawAim(map, handX, handY, aimAngle);
+
+    // The skeleton's hand is drawn last in the world, so it is in front of the player and the gun.
+    if (grabHand !== null && grabScene.active) {
+      grabHand.draw(ctx, sceneT, grabSpot.x, grabSpot.groundY, grabSpot.groundY - player.height / 2);
+    }
+    ctx.restore();
+
+    // Dark levels: a light map (ambient darkness plus colored lights) is multiplied over the scene.
+    if (theme.dark) {
+      lighting.begin(canvas.width, canvas.height, ambientLevel);
+      if (lava !== null) lava.addLights(lighting, camera, lavaClock);
+      if (hasBoss && fallsFlow > 0) {
+        for (let i = 0; i < 2; i++) {
+          lavaFalls.addLights(lighting, camera, lavaClock, fallsSpots[i].x, 0, this.fallsBottom(fallsSpots[i]), fallsFlow);
+        }
+      }
+      if (hasBoss && bossBackdrop !== null) {
+        // Both eyes shine with the same flicker as their drawing.
+        const brightness = bossBackdrop.eyeBrightness(bossPose.clock, bossPose.eyeLevel);
+        for (let i = 0; i < 2; i++) {
+          bossBackdrop.eyePosition(i, map.pixelWidth / 2, BOSS_BOTTOM, eyePos);
+          lighting.addLight('eye', eyePos.x - camera.x, eyePos.y - camera.y, 260, brightness);
+        }
+      }
+      if (!player.dead && !playerGrabbed) {
+        lighting.addLight('warm', px - camera.x, py - camera.y, 130, 0.85); // a small light around the player
+      }
+      lighting.end(ctx, this.lightStrength);
+    }
+
+    atmosphere.drawVignette(ctx, camera); // dark edges over the world, under the HUD text
+    this.drawBossBar(bossBarAlpha); // the boss health bar fades in at the end of the cave intro
+
+    // Screen space: the HUD stays fixed on the screen.
+    ctx.fillStyle = '#f2f2f2';
+    ctx.font = '14px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(
+      `onGround: ${player.onGround}   vx: ${player.vx.toFixed(0)}   vy: ${player.vy.toFixed(0)}`,
+      40,
+      52
+    );
+    ctx.fillText(
+      `weapon: ${weapon.state.name}   reload: ${weapon.reloadTimer.toFixed(2)}s`,
+      40,
+      72
+    );
+
+    // Death notice (screen space) until the player respawns.
+    if (player.dead) {
+      ctx.fillStyle = '#ff6b6b';
+      ctx.font = 'bold 32px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('YOU DIED', canvas.width / 2, canvas.height / 2);
+      ctx.textAlign = 'left';
+    }
+
+    // Fade to black during the scripted scene (drawn last, over everything).
+    if (fade > 0) {
+      ctx.globalAlpha = fade;
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.globalAlpha = 1;
     }
   }
 }
