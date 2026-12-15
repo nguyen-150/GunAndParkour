@@ -49,6 +49,12 @@ export const CONFIG = {
     frictionAir: 120, // px/s^2, small air drag when no key is held
     respawnDelay: 1.0, // s the player stays dead before reappearing at the spawn point
   },
+  
+    // ---- Health: hearts and the brief protection after a hit ----
+  health: {
+    maxHearts: 3, // the player dies when the last heart is lost
+    invulnerableTime: 1.0, // s of protection after losing a heart
+  },
 
   // ---- Weapon: shotgun, infinite ammo, 1-round magazine ----
   weapon: {

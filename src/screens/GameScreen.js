@@ -22,8 +22,16 @@ import { GRAB_TIMELINE } from '../render/GrabHand.js';
 import { Atmosphere } from '../render/Atmosphere.js';
 import { Lighting } from '../render/Lighting.js';
 import { sampleIntro } from '../render/CaveIntro.js';
+import { PlayerHealth } from '../entities/PlayerHealth.js';
 
 const BOSS_BOTTOM = 570; // world y of the bottom edge of the skeleton picture
+const KNOCK_UP = 700; // px/s upward speed when lava hurts the player
+const KNOCK_SIDE = 250; // px/s sideways speed, away from the middle of the pool
+
+/** Pixel heart, 7 x 6 cells: X = filled. Drawn with fillRect, like the rest of the art. */
+const HEART = ['.XX.XX.', 'XXXXXXX', 'XXXXXXX', '.XXXXX.', '..XXX..', '...X...'];
+const HEART_PX = 3; // px per cell
+const HEART_GAP = 28; // px between the left edges of two hearts
 
 export class GameScreen {
   /**
@@ -77,6 +85,7 @@ export class GameScreen {
     this.eyePos = { x: 0, y: 0 }; // reused, so lighting the eyes allocates nothing
     this.showZones = false; // debug view (Z): zones and the player's hitbox
     this.lightStrength = 1; // debug (L): darkness of dark levels, 1 / 0.5 / 0
+    this.health = new PlayerHealth(); // hearts and invulnerability of the player
 
     // Pictures and helpers made from them; filled by setAssets(). All optional.
     this.assets = {
@@ -447,6 +456,7 @@ export class GameScreen {
     this.weapon.reset();
     this.animator.reset();
     this.player.respawn(this.level.spawnX, this.level.spawnY);
+    this.health.reset();
     // Boss levels open with a scripted scene; other levels reset what that scene controls.
     if (this.hasBoss) {
       this.startIntro();
@@ -466,6 +476,7 @@ export class GameScreen {
     } else {
       // No next level, or it did not load in time: just start this level again.
       this.player.respawn(this.level.spawnX, this.level.spawnY);
+      this.health.reset();
       this.weapon.reset();
       this.animator.reset();
     }
@@ -504,11 +515,13 @@ export class GameScreen {
     const { player, weapon, input, camera, animator } = this; // objects that are never replaced
     weapon.update(dt);
     this.tracers.update(dt);
+    this.health.update(dt); // counts the invulnerability down
 
     // Dead: only count the respawn delay down, then come back with a fresh weapon.
     if (player.dead) {
       player.update(dt, input, this.collision);
       if (player.canRespawn) {
+        this.health.reset();
         player.respawn(this.level.spawnX, this.level.spawnY);
         weapon.reset();
         animator.reset();
@@ -540,7 +553,13 @@ export class GameScreen {
     animator.update(dt, player); // after the move, so it sees the resolved position
 
     // Check after moving and collision, so the position is already resolved.
-    if (this.hazards.check(player) !== 0 || (this.lava !== null && this.lava.overlaps(player))) player.die();
+    if (this.hazards.check(player) !== 0) {
+      this.health.kill(); // spikes and pits are not survivable
+      player.die();
+    } else if (this.lava !== null && this.lava.overlaps(player) && this.health.hurt()) {
+      if (this.health.dead) player.die();
+      else this.knockFromLava();
+    }
     
     // Boss trigger: start the scripted scene the moment the player steps into the zone.
     if (this.bossZone !== null && !player.dead) {
@@ -698,6 +717,7 @@ export class GameScreen {
 
     atmosphere.drawVignette(ctx, camera); // dark edges over the world, under the HUD text
     this.drawBossBar(bossBarAlpha); // the boss health bar fades in at the end of the cave intro
+    this.drawHearts();
 
     // Screen space: the HUD stays fixed on the screen.
     ctx.fillStyle = '#f2f2f2';
@@ -730,5 +750,36 @@ export class GameScreen {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.globalAlpha = 1;
     }
+  }
+  
+  /** Throw the player up and out of the lava pool, toward the nearer edge. */
+  knockFromLava() {
+    const { player, lava } = this;
+    const middle = (lava.x0 + lava.x1) / 2;
+    const side = player.x + player.width / 2 < middle ? -1 : 1;
+    player.vy = -KNOCK_UP;
+    player.vx = side * KNOCK_SIDE;
+  }
+
+  /**
+   * Hearts at the top left of the screen (screen space). They blink while the
+   * player is protected after a hit; lost hearts are drawn dark.
+   * Complexity: O(maxHearts * 42) rectangles, a constant; nothing is allocated.
+   */
+  drawHearts() {
+    const ctx = this.ctx;
+    const { hearts, invulnerable } = this.health;
+    const blink = invulnerable && Math.floor(performance.now() / 100) % 2 === 0;
+    ctx.globalAlpha = blink ? 0.4 : 1;
+    for (let i = 0; i < CONFIG.health.maxHearts; i++) {
+      ctx.fillStyle = i < hearts ? '#e0262f' : '#3a2a30';
+      const x0 = 40 + i * HEART_GAP;
+      for (let r = 0; r < HEART.length; r++) {
+        for (let c = 0; c < HEART[r].length; c++) {
+          if (HEART[r][c] === 'X') ctx.fillRect(x0 + c * HEART_PX, 18 + r * HEART_PX, HEART_PX, HEART_PX);
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
   }
 }
