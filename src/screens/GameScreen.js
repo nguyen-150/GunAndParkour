@@ -23,6 +23,7 @@ import { Atmosphere } from '../render/Atmosphere.js';
 import { Lighting } from '../render/Lighting.js';
 import { sampleIntro } from '../render/CaveIntro.js';
 import { PlayerHealth } from '../entities/PlayerHealth.js';
+import { SmokeSystem } from '../render/SmokeSystem.js';
 
 const BOSS_BOTTOM = 570; // world y of the bottom edge of the skeleton picture
 const KNOCK_UP = 700; // px/s upward speed when lava hurts the player
@@ -86,6 +87,7 @@ export class GameScreen {
     this.showZones = false; // debug view (Z): zones and the player's hitbox
     this.lightStrength = 1; // debug (L): darkness of dark levels, 1 / 0.5 / 0
     this.health = new PlayerHealth(); // hearts and invulnerability of the player
+    this.smoke = new SmokeSystem(); // black puffs when lava hurts the player (pool of 64 particles)    
 
     // Pictures and helpers made from them; filled by setAssets(). All optional.
     this.assets = {
@@ -516,6 +518,7 @@ export class GameScreen {
     weapon.update(dt);
     this.tracers.update(dt);
     this.health.update(dt); // counts the invulnerability down
+    this.smoke.update(dt);
 
     // Dead: only count the respawn delay down, then come back with a fresh weapon.
     if (player.dead) {
@@ -557,10 +560,11 @@ export class GameScreen {
       this.health.kill(); // spikes and pits are not survivable
       player.die();
     } else if (this.lava !== null && this.lava.overlaps(player) && this.health.hurt()) {
+      this.smoke.burst(player.x + player.width / 2, this.lava.level); // smoke rises from the surface
       if (this.health.dead) player.die();
       else this.knockFromLava();
     }
-    
+
     // Boss trigger: start the scripted scene the moment the player steps into the zone.
     if (this.bossZone !== null && !player.dead) {
       const inside = this.level.overlapsZone('boss_trigger', player);
@@ -684,6 +688,7 @@ export class GameScreen {
     if (gunSprite !== null && !player.dead && !playerGrabbed) this.drawGun(gunSprite, animator, handX, handY, aimAngle);
 
     tracers.render(ctx);
+    this.smoke.render(ctx); // inside the camera transform: smoke lives in world space
     if (!player.dead && !grabScene.active) this.drawAim(map, handX, handY, aimAngle);
 
     // The skeleton's hand is drawn last in the world, so it is in front of the player and the gun.
