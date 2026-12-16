@@ -561,7 +561,7 @@ export class GameScreen {
       player.die();
     } else if (this.lava !== null && this.lava.overlaps(player) && this.health.hurt()) {
       this.smoke.burst(player.x + player.width / 2, this.lava.level); // smoke rises from the surface
-      if (this.health.dead) player.die();
+      if (this.health.dead) player.die(true); // the last heart: sink into the lava
       else this.knockFromLava();
     }
 
@@ -674,8 +674,20 @@ export class GameScreen {
     if (this.showZones) this.drawZones(level, player);
     ctx.imageSmoothingEnabled = false; // keep pixel art crisp (resizing the canvas resets this)
     const facing = camera.screenToWorldX(input.mouseX) < px ? -1 : 1; // face the mouse
-    if (!playerGrabbed) player.render(ctx, alpha, playerSprite, facing, runStrip, airStrip, animator);
-
+    if (!playerGrabbed) {
+      if (player.dead && player.sinking && lava !== null) {
+        // Sinking in lava: clip everything below the surface, so the body seems to slide under it.
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(camera.x, camera.y, camera.viewWidth, Math.max(0, lava.level - camera.y));
+        ctx.clip();
+        player.render(ctx, alpha, playerSprite, facing, runStrip, airStrip, animator);
+        ctx.restore();
+      } else {
+        player.render(ctx, alpha, playerSprite, facing, runStrip, airStrip, animator);
+      }
+    }
+    
     // One hand position and one aim angle per frame, shared by the gun picture and
     // the aim line. Both use the interpolated position, so neither jitters.
     const handX = Math.round(px);
