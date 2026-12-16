@@ -6,6 +6,9 @@ import { CONFIG } from '../config.js';
 /** Tolerance for floating-point drift when counting the respawn timer down. */
 const TIME_EPSILON = 1e-9;
 
+/** px per second the body sinks into lava after a fatal hit (visual only). */
+const SINK_SPEED = 40;
+
 
 // Run animation (visual only).
 const RUN_FRAMES = 8; // frames in the run strip, side by side
@@ -49,6 +52,8 @@ export class Player {
     this.dead = false;
     this.respawnTimer = 0; // seconds left before the player may reappear
     this.runDistance = 0; // px run on the ground since the last stop; picks the run frame
+    this.sinking = false; // true when the death was in lava: the body slides down instead of vanishing
+    this.sinkY = 0; // px the body has sunk so far (visual only)    
   }
 
   /**
@@ -63,6 +68,7 @@ export class Player {
     
     if (this.dead) {
       this.respawnTimer -= dt;
+      if (this.sinking) this.sinkY = Math.min(this.height, this.sinkY + SINK_SPEED * dt);
       return; // dead: no input, no gravity, no movement
     }
     this.applyHorizontalControl(dt, input.getMoveAxis());
@@ -97,10 +103,13 @@ export class Player {
   /**
    * Kill the player. Ignored if already dead, so touching two hazards in the
    * same step cannot restart the countdown.
+   * @param {boolean} [sinking] true for a death in lava: the body then slides down while dead
    */
-  die() {
+  die(sinking = false) {
     if (this.dead) return;
     this.dead = true;
+    this.sinking = sinking;
+    this.sinkY = 0;
     this.respawnTimer = CONFIG.player.respawnDelay;
     this.vx = 0;
     this.vy = 0;
@@ -125,6 +134,8 @@ export class Player {
     this.dead = false;
     this.respawnTimer = 0;
     this.runDistance = 0;
+    this.sinking = false;
+    this.sinkY = 0;
   }
 
   applyHorizontalControl(dt, axis) {
@@ -161,11 +172,11 @@ export class Player {
    * @param {{leanAngle:number, scaleX:number, scaleY:number}|null} [pose] landing squash and lean, from PlayerAnimator
    */
   render(ctx, alpha, sprite = null, facing = 1, runStrip = null, airStrip = null, pose = null) {
-    if (this.dead) return; // a dead player is not drawn
+    if (this.dead && !this.sinking) return; // a dead player is not drawn, unless it is sinking into lava
 
     const drawX = this.prevX + (this.x - this.prevX) * alpha;
-    const drawY = this.prevY + (this.y - this.prevY) * alpha;
-
+    const drawY = this.prevY + (this.y - this.prevY) * alpha + this.sinkY; // sinkY is 0 unless sinking
+    
     if (sprite === null) {
       ctx.fillStyle = '#ffcc33';
       ctx.fillRect(drawX, drawY, this.width, this.height);
