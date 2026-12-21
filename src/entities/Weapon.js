@@ -5,6 +5,7 @@ import { CONFIG } from '../config.js';
 import { ReadyState } from './weapon/ReadyState.js';
 import { ReloadingState } from './weapon/ReloadingState.js';
 import { castRay, createRayHit } from '../physics/Raycast.js';
+import { rayVsRect } from '../physics/RayAabb.js';
 
 /**
  * Weapon with infinite ammo and a one-round magazine.
@@ -28,6 +29,7 @@ export class Weapon {
     this.tracers = tracers;
     this.random = random;
     this.rayHit = createRayHit(); // reused by every pellet, so firing allocates nothing
+    this.boss = null; // set by the game on boss levels: pellets that reach its head hurt it
     this.ready = new ReadyState();
     this.reloading = new ReloadingState();
 
@@ -135,8 +137,18 @@ export class Weapon {
 
       // The ray ends at the wall hit, or at full range if nothing was hit.
       const hit = castRay(this.map, hx, hy, dx, dy, cfg.range, this.rayHit);
-      const dist = hit ? this.rayHit.distance : cfg.range;
+      let dist = hit ? this.rayHit.distance : cfg.range;
 
+      // The boss head can stop the pellet before the wall. Only hits nearer than `dist`
+      // count, so a wall in front of the head protects it.
+      const boss = this.boss;
+      if (boss !== null && !boss.dead) {
+        const headDist = rayVsRect(hx, hy, dx, dy, boss.headLeft, boss.headTop, boss.headWidth, boss.headHeight, dist);
+        if (headDist >= 0) {
+          dist = headDist; // the streak ends on the head
+          boss.hurt(1);
+        }
+      }
       // All streaks leave from the same barrel end, but never start beyond the hit.
       const start = Math.min(muzzle, dist);
       this.tracers.spawn(hx + aimX * start, hy + aimY * start, hx + dx * dist, hy + dy * dist);
