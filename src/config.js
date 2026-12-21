@@ -82,6 +82,16 @@ export const CONFIG = {
     4: { x: 0, y: 0, w: 32, h: 32, visible: false }, // abyss (bottom of a pit): lethal but not drawn
   },
 
+    // ---- Boss: the skeleton in the cave. It is hurt only by pellets that hit its head. ----
+  boss: {
+    maxHealth: 60, // pellets that must hit the head (a shotgun blast has 8, and not all of them hit)
+    hitFlash: 0.1, // s the head flashes white after a hit
+    // Head hitbox in px, measured from the middle of the skeleton (x) and from the bottom edge of
+    // its picture (y, negative = up). Estimated from the artwork; the Z debug view draws it so
+    // you can tune it by eye.
+    head: { x: -100, y: -470, w: 200, h: 250 },
+  },
+
   // ---- Object pools ----
   pools: {
     tracerCount: 32, // visual streaks pre-allocated once, then reused (4 full shots)
