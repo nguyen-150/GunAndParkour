@@ -24,8 +24,14 @@ import { Lighting } from '../render/Lighting.js';
 import { sampleIntro } from '../render/CaveIntro.js';
 import { PlayerHealth } from '../entities/PlayerHealth.js';
 import { SmokeSystem } from '../render/SmokeSystem.js';
+import { Boss } from '../entities/boss/Boss.js';
+import { BossBrain } from '../entities/boss/BossBrain.js';
+import { LaserEffect } from '../render/LaserEffect.js';
+import { blastOnBody, createBlastResult } from '../physics/Blast.js';
 
 const BOSS_BOTTOM = 570; // world y of the bottom edge of the skeleton picture
+const BLAST_SHAKE = 8; // px, strength of the screen shake at the moment of an explosion
+const BLAST_SHAKE_TIME = 0.3; // s the shake lasts
 const KNOCK_UP = 700; // px/s upward speed when lava hurts the player
 const KNOCK_SIDE = 250; // px/s sideways speed, away from the middle of the pool
 
@@ -87,7 +93,16 @@ export class GameScreen {
     this.showZones = false; // debug view (Z): zones and the player's hitbox
     this.lightStrength = 1; // debug (L): darkness of dark levels, 1 / 0.5 / 0
     this.health = new PlayerHealth(); // hearts and invulnerability of the player
-    this.smoke = new SmokeSystem(); // black puffs when lava hurts the player (pool of 64 particles)    
+    this.smoke = new SmokeSystem(); // black puffs when lava hurts the player (pool of 64 particles)
+    this.boss = null; // health and head hitbox of the skeleton; null on levels without a boss    
+    this.brain = null; // the attacks of the boss (skills and rests); null on levels without a boss
+    
+    // ---- Boss laser: the visible effect, and the data for the explosion ----
+    this.laserFx = new LaserEffect(ctx); // beams, flash, ring and sparks
+    this.blast = createBlastResult(); // reused, so an explosion allocates nothing
+    this.eyeA = { x: 0, y: 0 }; // world positions of the two eyes, reused
+    this.eyeB = { x: 0, y: 0 };
+    this.blastShake = 0; // seconds of screen shake left after an explosion
 
     // Pictures and helpers made from them; filled by setAssets(). All optional.
     this.assets = {
@@ -123,25 +138,51 @@ export class GameScreen {
 
   /**
    * Boss health bar at the top of the screen (screen space).
-   * Placeholder: the boss has no health yet, so it is always full.
    * @param {number} alpha opacity 0 (hidden) to 1
+   * @param {number} [fraction] health left, 0 to 1; the frame always stays full width
    */
-  drawBossBar(alpha) {
+  drawBossBar(alpha, fraction = 1) {
     if (alpha <= 0) return;
     const ctx = this.ctx;
     const w = Math.min(520, this.canvas.width - 80);
     const x = Math.round((this.canvas.width - w) / 2);
     const y = 22;
+    const filled = Math.round(w * fraction);
     ctx.globalAlpha = alpha;
     ctx.fillStyle = '#1a0a0a';
     ctx.fillRect(x - 3, y - 3, w + 6, 20); // dark frame
     ctx.fillStyle = '#b3141b';
-    ctx.fillRect(x, y, w, 14); // the red bar
+    ctx.fillRect(x, y, filled, 14); // the red bar
     ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-    ctx.fillRect(x, y, w, 3); // highlight on top
+    ctx.fillRect(x, y, filled, 3); // highlight on top
     ctx.globalAlpha = 1;
   }
 
+  /**
+   * White flash over the head of the boss for a moment after a hit (world space).
+   * Light is added ('lighter'), so the bones glow instead of being painted over.
+   * @param {{headLeft:number, headTop:number, headWidth:number, headHeight:number, flash:number}} boss
+   */
+  drawHeadFlash(boss) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.25 * (boss.flash / CONFIG.boss.hitFlash);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.ellipse(
+      boss.headLeft + boss.headWidth / 2,
+      boss.headTop + boss.headHeight / 2,
+      boss.headWidth / 2,
+      boss.headHeight / 2,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+    ctx.restore();
+  }
+  
   /**
    * Bobbing triangle above the boss trigger zone, pointing down at it (world space).
    * @param {{x:number, y:number, width:number, height:number}|null} bossZone
@@ -327,6 +368,8 @@ export class GameScreen {
     this.background = new Background(this.ctx, viewHeight, this.theme);
     this.parallax = new Parallax(viewHeight, LAYER_SETS[name] ?? LAYER_SETS.sunset);
     this.hasBoss = def.boss === true;
+    this.boss = this.hasBoss ? new Boss() : null; // a fresh boss with full health    
+    this.brain = this.hasBoss ? new BossBrain() : null;
   }
 
   /** Build the lava pool of the current level from its `lava_pool` zone (null when there is none). */
@@ -398,6 +441,7 @@ export class GameScreen {
 
   /** Start the opening scene of the boss cave. The player has no control until it ends. */
   startIntro() {
+    if (this.brain !== null) this.brain.reset(); // the fight starts again from resting    
     this.findFallsSpots();
     this.bossPose.eyeLevel = 0; // everything starts dark and quiet
     this.bossPose.jawOpen = false;
@@ -440,6 +484,7 @@ export class GameScreen {
     this.input = parts.input;
     this.player = parts.player;
     this.weapon = parts.weapon;
+    this.weapon.boss = this.boss; // pellets that reach the head hurt the boss (null on levels without one)    
     this.tracers = parts.tracers;
     this.animator = parts.animator;
     this.levels = parts.levels;
@@ -455,6 +500,7 @@ export class GameScreen {
     this.applyTheme(this.levels.definition(result.name), this.camera.viewHeight);
     this.makeLava();
     this.weapon.map = this.map; // the weapon casts its pellet rays through the new map
+    this.weapon.boss = this.boss; // applyTheme above has just made the boss of this level    
     this.weapon.reset();
     this.animator.reset();
     this.player.respawn(this.level.spawnX, this.level.spawnY);
@@ -519,12 +565,19 @@ export class GameScreen {
     this.tracers.update(dt);
     this.health.update(dt); // counts the invulnerability down
     this.smoke.update(dt);
+    this.laserFx.update(dt);
+    if (this.blastShake > 0) this.blastShake = Math.max(0, this.blastShake - dt);    
+    if (this.boss !== null) {
+      this.boss.setPosition(this.map.pixelWidth / 2, BOSS_BOTTOM); // before firing: the shot reads the hitbox
+      this.boss.update(dt);
+    }    
 
     // Dead: only count the respawn delay down, then come back with a fresh weapon.
     if (player.dead) {
       player.update(dt, input, this.collision);
       if (player.canRespawn) {
         this.health.reset();
+        if (this.brain !== null) this.brain.reset(); // a charge in progress is cancelled        
         player.respawn(this.level.spawnX, this.level.spawnY);
         weapon.reset();
         animator.reset();
@@ -544,6 +597,17 @@ export class GameScreen {
       animator.update(dt, player);
       return;
     }
+
+    // Boss attacks: tell the brain where the player is, then advance its skills.
+    const brain = this.brain;
+    if (brain !== null && !this.boss.dead) {
+      brain.playerX = player.x + player.width / 2;
+      brain.playerY = player.y + player.height / 2;
+      brain.update(dt);
+      this.bossPose.eyeLevel = brain.eyeLevel; // the glow of the eyes is the warning of the laser
+      this.bossPose.jawOpen = brain.jawOpen;
+      if (brain.shot) this.fireLaser();
+    }    
 
     // Fire before moving the player, so the recoil is applied in this very step.
     if (input.mouseDown) {
@@ -624,6 +688,10 @@ export class GameScreen {
       introShakeY = Math.round(Math.cos(lavaClock * 70) * s.shake);
     }
     const { fallsFlow, ambientLevel, bossBarAlpha } = this; // read after the intro block above has written them
+    // Screen shake after an explosion: strongest at first, fading to 0.
+    const blastK = this.blastShake / BLAST_SHAKE_TIME;
+    const bsx = Math.round(Math.sin(lavaClock * 90) * BLAST_SHAKE * blastK);
+    const bsy = Math.round(Math.cos(lavaClock * 70) * BLAST_SHAKE * blastK);
 
     // Scripted scene effects follow the interpolated scene time, so they stay smooth at any frame rate.
     const tl = GRAB_TIMELINE;
@@ -647,7 +715,7 @@ export class GameScreen {
     const playerGrabbed = grabScene.active && sceneT >= tl.grabAt && sceneT < tl.restartAt;
 
     ctx.save();
-    ctx.translate(shakeX + introShakeX, shakeY + introShakeY); // the whole picture shakes; the HUD and the fade are drawn after restore
+    ctx.translate(shakeX + introShakeX + bsx, shakeY + introShakeY + bsy); // sky and mountains
     background.draw(ctx, camera); // sky and sun, after camera.follow so the sun drifts with it
     parallax.draw(ctx, camera); // mountains between the sky and the world
     if (theme.mist) atmosphere.drawMist(ctx, camera); // haze at the horizon, behind the terrain
@@ -655,7 +723,7 @@ export class GameScreen {
 
     // World space: everything here is shifted by the camera position.
     ctx.save();
-    ctx.translate(-camera.x, -camera.y);
+    ctx.translate(-camera.x + bsx, -camera.y + bsy); // the world
     if (hasBoss && bossBackdrop !== null) {
       // Behind the terrain, in front of the far parallax layers.
       bossPose.clock = performance.now() / 1000; // visual only
@@ -663,6 +731,7 @@ export class GameScreen {
       bossPose.targetY = py;
       bossBackdrop.draw(ctx, map.pixelWidth / 2, BOSS_BOTTOM, bossPose);
     }
+    if (this.boss !== null && this.boss.flash > 0) this.drawHeadFlash(this.boss);    
     this.drawTiles(level, tilesetImage, camera);
     if (lava !== null) lava.draw(ctx, lavaClock); // after the terrain, so rising lava covers the platforms
     if (hasBoss && fallsFlow > 0) {
@@ -671,7 +740,28 @@ export class GameScreen {
       }
     }
     this.drawGoalMarker(bossZone);
-    if (this.showZones) this.drawZones(level, player);
+    if (this.showZones) {
+      this.drawZones(level, player);
+      const boss = this.boss;
+      if (boss !== null) {
+        ctx.strokeStyle = 'rgba(255, 120, 120, 0.9)'; // the head hitbox of the boss
+        ctx.strokeRect(boss.headLeft + 0.5, boss.headTop + 0.5, boss.headWidth - 1, boss.headHeight - 1);
+      }
+      const brain = this.brain;
+      if (brain !== null && brain.state === brain.laser && brain.targetLocked) {
+        // Debug: where the laser will land (the last 0.2 s before the shot).
+        const r = 14;
+        ctx.strokeStyle = '#ff3030';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(brain.targetX - r, brain.targetY);
+        ctx.lineTo(brain.targetX + r, brain.targetY);
+        ctx.moveTo(brain.targetX, brain.targetY - r);
+        ctx.lineTo(brain.targetX, brain.targetY + r);
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }      
+    }    
     ctx.imageSmoothingEnabled = false; // keep pixel art crisp (resizing the canvas resets this)
     const facing = camera.screenToWorldX(input.mouseX) < px ? -1 : 1; // face the mouse
     if (!playerGrabbed) {
@@ -701,6 +791,7 @@ export class GameScreen {
 
     tracers.render(ctx);
     this.smoke.render(ctx); // inside the camera transform: smoke lives in world space
+    this.laserFx.render(ctx); // beams, flash, ring and sparks, still in world space
     if (!player.dead && !grabScene.active) this.drawAim(map, handX, handY, aimAngle);
 
     // The skeleton's hand is drawn last in the world, so it is in front of the player and the gun.
@@ -712,6 +803,7 @@ export class GameScreen {
     // Dark levels: a light map (ambient darkness plus colored lights) is multiplied over the scene.
     if (theme.dark) {
       lighting.begin(canvas.width, canvas.height, ambientLevel);
+      this.laserFx.addLights(lighting, camera); // the explosion lights the cave for a moment      
       if (lava !== null) lava.addLights(lighting, camera, lavaClock);
       if (hasBoss && fallsFlow > 0) {
         for (let i = 0; i < 2; i++) {
@@ -733,7 +825,7 @@ export class GameScreen {
     }
 
     atmosphere.drawVignette(ctx, camera); // dark edges over the world, under the HUD text
-    this.drawBossBar(bossBarAlpha); // the boss health bar fades in at the end of the cave intro
+    this.drawBossBar(bossBarAlpha, this.boss !== null ? this.boss.healthFraction : 1); // the boss health bar fades in at the end of the cave intro
     this.drawHearts();
 
     // Screen space: the HUD stays fixed on the screen.
@@ -750,6 +842,10 @@ export class GameScreen {
       40,
       72
     );
+    if (this.boss !== null) ctx.fillText(`boss health: ${this.boss.health}`, 40, 92);    
+    if (this.brain !== null) {
+      ctx.fillText(`boss skill: ${this.brain.stateName}   eyes: ${this.brain.eyeLevel.toFixed(2)}`, 40, 112);
+    }
 
     // Death notice (screen space) until the player respawns.
     if (player.dead) {
@@ -798,5 +894,52 @@ export class GameScreen {
       }
     }
     ctx.globalAlpha = 1;
+  }
+  
+  /**
+   * The boss fires the laser: both beams go from the eyes to the locked target (or to the first
+   * wall on the way), the explosion pushes the player away and may cost a heart, the screen shakes.
+   * Called for exactly one step by update(), when the brain sets its `shot` flag.
+   */
+  fireLaser() {
+    const { brain, player, map, boss, laserFx, blast } = this;
+    const cfg = CONFIG.boss.laser;
+
+    // Where the eyes are (the middle of the head hitbox when the skeleton picture is missing).
+    const backdrop = this.assets.bossBackdrop;
+    if (backdrop !== null) {
+      backdrop.eyePosition(0, map.pixelWidth / 2, BOSS_BOTTOM, this.eyeA);
+      backdrop.eyePosition(1, map.pixelWidth / 2, BOSS_BOTTOM, this.eyeB);
+    } else {
+      this.eyeA.x = this.eyeB.x = boss.headLeft + boss.headWidth / 2;
+      this.eyeA.y = this.eyeB.y = boss.headTop + boss.headHeight / 2;
+    }
+    const mx = (this.eyeA.x + this.eyeB.x) / 2;
+    const my = (this.eyeA.y + this.eyeB.y) / 2;
+
+    // The explosion is at the locked target, or at the first wall between the eyes and it.
+    let ex = brain.targetX;
+    let ey = brain.targetY;
+    const dx = ex - mx;
+    const dy = ey - my;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 0 && castRay(map, mx, my, dx, dy, dist, this.aimHit)) {
+      ex = this.aimHit.x;
+      ey = this.aimHit.y;
+    }
+
+    laserFx.fire(this.eyeA.x, this.eyeA.y, this.eyeB.x, this.eyeB.y, ex, ey);
+    this.blastShake = BLAST_SHAKE_TIME;
+
+    // The blast pushes the player away; inside the inner radius it also costs a heart.
+    blastOnBody(
+      ex, ey, cfg.blastRadius, cfg.blastDamageRadius, cfg.blastSpeed,
+      player.x + player.width / 2, player.y + player.height / 2, blast
+    );
+    if (blast.hit) {
+      player.vx += blast.vx;
+      player.vy += blast.vy;
+      if (blast.damaged && this.health.hurt() && this.health.dead) player.die();
+    }
   }
 }

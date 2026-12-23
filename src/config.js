@@ -84,12 +84,24 @@ export const CONFIG = {
 
     // ---- Boss: the skeleton in the cave. It is hurt only by pellets that hit its head. ----
   boss: {
-    maxHealth: 60, // pellets that must hit the head (a shotgun blast has 8, and not all of them hit)
+    maxHealth: 1800, // pellets that must hit the head (a shotgun blast has 8, and not all of them hit)
     hitFlash: 0.1, // s the head flashes white after a hit
     // Head hitbox in px, measured from the middle of the skeleton (x) and from the bottom edge of
     // its picture (y, negative = up). Estimated from the artwork; the Z debug view draws it so
     // you can tune it by eye.
     head: { x: -100, y: -470, w: 200, h: 250 },
+    restTime: 2.0, // s the boss waits between two skills
+    eyeIdle: 0.4, // eye glow while the boss waits (0 dark, 1 full): the laser warning is the glow rising to 1
+    // Skill 1: laser from the eyes.
+    laser: {
+      chargeTime: 1.2, // s from the moment the eyes start to brighten until the shot
+      lockBefore: 0.2, // s before the shot when the player's position is sampled: the player can still dodge
+      beamTime: 0.08, // s the beam stays on screen
+      blastRadius: 120, // px, radius of the push: beyond it nothing happens
+      blastDamageRadius: 50, // px, inner radius that also costs a heart
+      blastSpeed: 900, // px/s thrown at a player in the very center; falls off linearly to 0 at the edge
+      blastDamage: 1, // hearts lost when caught in the explosion
+    },    
   },
 
   // ---- Object pools ----
