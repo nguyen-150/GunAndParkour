@@ -3,6 +3,8 @@
 
 import { IdleState } from './IdleState.js';
 import { LaserState } from './LaserState.js';
+import { LavaFloodState } from './LavaFloodState.js';
+import { createFloodPose, sampleFlood } from './FloodTimeline.js';
 
 /**
  * The part of the boss that decides what it does. It repeats: rest, then use a skill, then rest...
@@ -37,13 +39,16 @@ export class BossBrain {
     this.targetY = 0;
     this.targetLocked = false;
     this.shot = false;
+    this.skillTime = 0; // seconds since the current skill began (used by the skills that follow a timeline)
+    this.flood = createFloodPose(); // what the lava flood skill shows right now: hands, lava, pupils...
 
     // The states are created once and reused, so switching never allocates.
     this.idle = new IdleState();
     this.laser = new LaserState();
+    this.lavaFlood = new LavaFloodState();
 
     /** Skills the boss can pick from. Add a state here when a new skill exists. */
-    this.skills = [this.laser];
+    this.skills = [this.laser, this.lavaFlood];
     this.lastSkill = -1; // index of the skill used last, -1 before the first one
 
     this.state = this.idle;
@@ -74,13 +79,17 @@ export class BossBrain {
     const n = this.skills.length;
     let pick = 0;
     if (n > 1) {
-      pick = Math.floor(this.random() * (n - 1));
-      if (this.lastSkill >= 0 && pick >= this.lastSkill) pick++; // skip the skill used last
+      if (this.lastSkill < 0) {
+        pick = Math.floor(this.random() * n); // nothing was used yet: every skill is possible
+      } else {
+        pick = Math.floor(this.random() * (n - 1)); // draw among the others, then step over the last one
+        if (pick >= this.lastSkill) pick++;
+      }
     }
     this.lastSkill = pick;
     return this.skills[pick];
   }
-
+  
   /**
    * Advance the boss by one fixed step. The shot flag lasts one step only.
    * @param {number} dt step length in seconds
@@ -94,6 +103,8 @@ export class BossBrain {
   reset() {
     this.shot = false;
     this.targetLocked = false;
+    this.skillTime = 0;
+    sampleFlood(0, this.flood); // hands away, lava at its resting level, pupils back
     this.setState(this.idle);
   }
 }
