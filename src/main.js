@@ -16,6 +16,7 @@ import { TracerSystem } from './render/TracerSystem.js';
 import { TuningPanel } from './render/TuningPanel.js';
 import { PlayerAnimator } from './render/PlayerAnimator.js';
 import { GameScreen } from './screens/GameScreen.js';
+import { BossFloorHands } from './render/BossFloorHands.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -132,6 +133,7 @@ const airStrip = await loadOptional('./assets/sprites/player-air.png', 'using th
 const gunSprite = await loadOptional('./assets/sprites/gun.png', 'the gun will not be drawn');
 const handStrip = await loadOptional('./assets/sprites/boss-hands.png', 'the grab scene will have no hand');
 const bossStrip = await loadOptional('./assets/sprites/boss-head.png', 'the cave will have no skeleton');
+const floorStrip = await loadOptional('./assets/sprites/boss-floor.png', 'the lava flood skill will not be used');
 
 gameScreen.setAssets({
   playerSprite,
@@ -140,6 +142,7 @@ gameScreen.setAssets({
   gunSprite,
   grabHand: handStrip === null ? null : new GrabHand(handStrip),
   bossBackdrop: bossStrip === null ? null : new BossBackdrop(ctx, bossStrip),
+  bossFloorHands: floorStrip === null ? null : new BossFloorHands(floorStrip),
 });
 
 const tuningPanel = new TuningPanel(); // remembers start-up values for the Reset button
