@@ -147,6 +147,7 @@ export class GameScreen {
     this.noInput = { getMoveAxis: () => 0 }; // fake keyboard used while the player has no control
     this.grabSpot = { x: 0, groundY: 0 }; // where the hand comes out of the ground
     this.preloadedLevel = null; // the next level, loaded in the background while the scene plays
+    this.grabPending = false; // in the trigger zone, waiting to land before the scene starts
     this.grabScene = new Cutscene(
       [{ at: GRAB_TIMELINE.restartAt, run: () => this.onGrabRestart() }], // the screen is black: switch levels now
       GRAB_TIMELINE.duration
@@ -526,7 +527,76 @@ export class GameScreen {
       this.animator.reset();
     }
   }
+  
+  startGrabScene() {
+    this.grabPending = false;
+    this.grabScene.start();
+    this.trackGrabSpot(); // where the hand will come out of the ground
+    this.preloadNextLevel(); // load the next level while the scene plays
+  }
 
+  /** Cracks and flying dirt where the hand breaks out (world space). */
+  drawGrabGround(t) {
+    const ctx = this.ctx;
+    const { x, groundY } = this.grabSpot;
+    const tl = GRAB_TIMELINE;
+
+    const cracks = Math.floor(14 * this.grabScene.progress(0.15, tl.rise[0], t));
+    ctx.fillStyle = '#1a0a0a';
+    for (let i = 0; i < cracks; i++) {
+      const y = groundY + ((i * 7) % 3) * 4;
+      ctx.fillRect(x + i * 8, y, 8, 4);
+      ctx.fillRect(x - i * 8 - 8, y, 8, 4);
+    }
+
+    for (let burst = 0; burst < 2; burst++) {
+      const e = t - (burst === 0 ? tl.rise[0] : tl.pull[0]); // seconds since this burst
+      if (e < 0) continue;
+      for (let i = 0; i < 24; i++) {
+        const y = groundY - (180 + ((i * 53) % 200)) * e + 450 * e * e;
+        if (y > groundY) continue; // fallen back into the ground
+        const size = i % 3 === 0 ? 8 : 4;
+        ctx.fillStyle = i % 4 === 0 ? '#2fbf3a' : '#7a4a24';
+        ctx.fillRect(Math.round(x + (((i * 37) % 24) - 11.5) * 16 * e), Math.round(y) - size, size, size);
+      }
+    }
+  }
+
+  /** Zoom in on the player by redrawing part of the canvas over itself. */
+  zoomOnGrab(t) {
+    if (t >= GRAB_TIMELINE.restartAt) return; // the new level is shown at normal size
+    const { ctx, canvas, camera, grabSpot } = this;
+    const k = this.grabScene.progress(0, GRAB_TIMELINE.grabAt, t);
+    const zoom = 1 + 0.35 * k * k * (3 - 2 * k);
+    const fx = Math.max(0, Math.min(canvas.width, grabSpot.x - camera.x));
+    const fy = Math.max(0, Math.min(canvas.height, grabSpot.groundY - 80 - camera.y));
+    const keep = 1 - 1 / zoom;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+      canvas,
+      fx * keep, fy * keep, canvas.width / zoom, canvas.height / zoom,
+      0, 0, canvas.width, canvas.height
+    );
+    ctx.restore();
+  }
+
+  /** Red flash at the grab and the two cinema bars (screen space). */
+  drawGrabScreen(t) {
+    const { ctx, canvas, grabScene } = this;
+    const tl = GRAB_TIMELINE;
+    const since = t - tl.grabAt;
+    if (since >= 0 && since < 0.2) {
+      ctx.fillStyle = `rgba(255, 90, 60, ${0.5 * (1 - since / 0.2)})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    const shown =
+      t < tl.restartAt ? grabScene.progress(0, 0.4, t) : 1 - grabScene.progress(tl.fadeIn[0], tl.fadeIn[1], t);
+    const bar = Math.round(70 * shown);
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, canvas.width, bar);
+    ctx.fillRect(0, canvas.height - bar, canvas.width, bar);
+  }
   /** Update grabSpot from the player's current position (a ray straight down finds the ground). */
   trackGrabSpot() {
     const player = this.player;
@@ -584,6 +654,13 @@ export class GameScreen {
       return;
     }
 
+    // Waiting to land: no input and no firing, only gravity.
+    if (this.grabPending) {
+      player.update(dt, this.noInput, this.collision);
+      animator.update(dt, player);
+      if (player.onGround) this.startGrabScene();
+      return;
+    }
     // Scripted scenes: no input, no firing, and nothing can kill the player.
     if (this.grabScene.active || this.introScene.active) {
       if (this.grabScene.active) {
@@ -646,9 +723,9 @@ export class GameScreen {
     if (this.bossZone !== null && !player.dead) {
       const inside = this.level.overlapsZone('boss_trigger', player);
       if (inside && !this.wasInsideBossZone) {
-        this.grabScene.start();
-        this.trackGrabSpot(); // where the hand will come out of the ground
-        this.preloadNextLevel(); // load the next level while the scene plays
+        player.vx = 0; // stop sideways at once
+        this.grabPending = true;
+        if (player.onGround) this.startGrabScene();
       }
       this.wasInsideBossZone = inside;
     }
@@ -715,8 +792,10 @@ export class GameScreen {
     let fade = 0; // 0 = clear, 1 = black
     if (grabScene.active) {
       // Rumble: ramps up at the start and dies away before the fade completes.
+      const impact = sceneT >= tl.grabAt ? Math.max(0, 1 - (sceneT - tl.grabAt) / 0.25) : 0;
       const strength =
-        5 * grabScene.progress(0, tl.shakeIn, sceneT) * (1 - grabScene.progress(tl.shakeOut[0], tl.shakeOut[1], sceneT));
+        5 * grabScene.progress(0, tl.shakeIn, sceneT) * (1 - grabScene.progress(tl.shakeOut[0], tl.shakeOut[1], sceneT)) +
+        8 * impact;
       const clock = performance.now() / 1000; // visual only, does not touch the simulation
       shakeX = Math.round(Math.sin(clock * 90) * strength);
       shakeY = Math.round(Math.cos(clock * 70) * strength);
@@ -737,7 +816,7 @@ export class GameScreen {
 
     // World space: everything here is shifted by the camera position.
     ctx.save();
-    ctx.translate(-camera.x + bsx, -camera.y + bsy); // the world
+    ctx.translate(-camera.x + shakeX + bsx, -camera.y + shakeY + bsy); // the world
     if (hasBoss && bossBackdrop !== null) {
       // Behind the terrain, in front of the far parallax layers.
       bossPose.clock = performance.now() / 1000; // visual only
@@ -763,7 +842,7 @@ export class GameScreen {
       this.drawLavaSpill(lavaClock, map.pixelWidth / 2, bossFloorHands.floorY, this.streamBottom(), this.brain.flood.spout);
       lavaFalls.draw(ctx, lavaClock, map.pixelWidth / 2, MOUTH_Y, this.streamBottom(), this.brain.flood.spout);
     }
-    this.drawGoalMarker(bossZone);
+    if (!grabScene.active && !this.grabPending) this.drawGoalMarker(bossZone);
     if (this.showZones) {
       this.drawZones(level, player);
       const boss = this.boss;
@@ -830,12 +909,13 @@ export class GameScreen {
     tracers.render(ctx);
     this.smoke.render(ctx); // inside the camera transform: smoke lives in world space
     this.laserFx.render(ctx); // beams, flash, ring and sparks, still in world space
-    if (!player.dead && !grabScene.active) this.drawAim(map, handX, handY, aimAngle);
+    if (!player.dead && !grabScene.active && !this.grabPending) this.drawAim(map, handX, handY, aimAngle);
 
     // The skeleton's hand is drawn last in the world, so it is in front of the player and the gun.
     if (grabHand !== null && grabScene.active) {
       grabHand.draw(ctx, sceneT, grabSpot.x, grabSpot.groundY, grabSpot.groundY - player.height / 2);
     }
+    if (grabScene.active) this.drawGrabGround(sceneT);
     ctx.restore();
 
     // Dark levels: a light map (ambient darkness plus colored lights) is multiplied over the scene.
@@ -865,9 +945,11 @@ export class GameScreen {
       lighting.end(ctx, this.lightStrength);
     }
 
+    if (grabScene.active) this.zoomOnGrab(sceneT);
     atmosphere.drawVignette(ctx, camera); // dark edges over the world, under the HUD text
     this.drawBossBar(bossBarAlpha, this.boss !== null ? this.boss.healthFraction : 1); // the boss health bar fades in at the end of the cave intro
-    this.drawHearts();
+    if (!grabScene.active) this.drawHearts();
+    else this.drawGrabScreen(sceneT);
 
     // Debug text (screen space), only in the debug view (Z).
     if (this.showZones) {
