@@ -3,23 +3,17 @@
 
 const PIXEL = 4; // px, everything is built from 4 px blocks like the rest of the art
 const MAX_WIDTH = 84; // px, width of a stream at full flow
-const STREAKS = 7; // bright bands that run down each stream
-const STREAK_HEIGHT = 36; // px
-const STREAK_COLOR = '#fff0b0';
-const DROPS = 6; // droplets splashing at the foot of each stream
+const FLOW_SPEED = 220; // px/s, how fast the ripples travel down
+const BLOBS = 8; // bright and dark lumps carried by each stream
+const DROPS = 10; // droplets splashing at the foot of each stream
 const DROP_COLOR = '#ffb347';
 const LIGHT_SPACING = 140; // px between the lights along a stream
 const LIGHT_RADIUS = 160;
 const BASE_LIGHT_RADIUS = 210; // the splash lights its surroundings more
 
-/** Colors across the stream (0 = left edge, 1 = right edge): dark red edges, bright core. */
-const BODY_STOPS = [
-  [0, '#7a1608'],
-  [0.18, '#e8541a'],
-  [0.5, '#ffc060'],
-  [0.82, '#e8541a'],
-  [1, '#7a1608'],
-];
+// Nested bands from the dark rim to the hot core: width as a fraction of the stream, and color.
+const BAND_WIDTHS = [1, 0.8, 0.48, 0.18];
+const BAND_COLORS = ['#8a1a08', '#e8541a', '#ff9a2e', '#ffd36b'];
 
 /** @returns {number} v rounded to the 4 px block grid */
 function snap(v) {
@@ -28,19 +22,13 @@ function snap(v) {
 
 /**
  * Lava streams. One LavaFalls draws any number of streams (call draw() once
- * per stream). The body gradient is built once at unit width and stretched
- * when drawing, so a frame allocates nothing.
+ * per stream). A stream is built from 4 px rows whose width and position
+ * ripple downward, so it looks like liquid instead of a rigid column.
  *
- * Complexity: draw() is O(STREAKS + DROPS), a constant (14 rectangles);
- * addLights() is O(height / 140); memory O(1).
+ * Complexity: draw() is O(height / 4); addLights() is O(height / 140);
+ * memory O(1), nothing is allocated per frame.
  */
 export class LavaFalls {
-  /** @param {CanvasRenderingContext2D} ctx used to create the gradient once */
-  constructor(ctx) {
-    this.body = ctx.createLinearGradient(0, 0, 1, 0); // unit width; draw() stretches it
-    for (const [offset, color] of BODY_STOPS) this.body.addColorStop(offset, color);
-  }
-
   /**
    * Draw one stream in world space (after the terrain, so it runs down the rock).
    * @param {CanvasRenderingContext2D} ctx
@@ -54,39 +42,58 @@ export class LavaFalls {
     if (falls <= 0) return;
     const length = bottomY - topY;
     if (length <= 0) return;
+    const width = MAX_WIDTH * falls;
+    if (width < PIXEL) return;
 
-    // Width in whole blocks, with a slight pulse; too thin to show means no stream yet.
-    const w = snap(MAX_WIDTH * falls * (1 + 0.05 * Math.sin(clock * 9 + x)));
-    if (w < PIXEL) return;
+    // Body: one row at a time.
+    for (let y = topY; y < bottomY; y += PIXEL) {
+      const depth = y - topY;
+      const flow = depth - clock * FLOW_SPEED; // the pattern moves down as time passes
+      const loose = Math.min(1, depth / 48); // calm at the source, wavier below
+      const sway = (3 * Math.sin(flow * 0.07 + x) + 2 * Math.sin(flow * 0.17)) * loose;
+      const pinch = 1 + 0.09 * Math.sin(flow * 0.05) + 0.05 * Math.sin(flow * 0.13 + 2);
+      const foot = Math.max(0, 1 - (bottomY - y) / 36); // 0 above, 1 at the very bottom
+      const w = width * (0.75 + 0.25 * loose) * pinch * (1 + 0.45 * foot * foot);
+      const h = Math.min(PIXEL, bottomY - y);
 
-    // Body: one rectangle, filled with the unit gradient stretched to the stream width.
-    ctx.save();
-    ctx.translate(snap(x - w / 2), topY);
-    ctx.scale(w, 1);
-    ctx.fillStyle = this.body;
-    ctx.fillRect(0, 0, 1, length);
-    ctx.restore();
-
-    // Bright streaks running down: different speeds and offsets, so the flow looks alive.
-    ctx.fillStyle = STREAK_COLOR;
-    const streakW = Math.max(PIXEL, snap(w * 0.2));
-    for (let i = 0; i < STREAKS; i++) {
-      const speed = 150 + ((i * 37) % 90); // px/s
-      const phase = (clock * speed + i * 83 + x) % length; // + x so two streams are out of step
-      const sideways = (((i * 53) % 7) - 3) / 3 * (w * 0.25); // each streak has its own lane
-      const y = snap(topY + phase);
-      const h = Math.min(STREAK_HEIGHT, bottomY - y); // never past the foot of the stream
-      if (h > 0) ctx.fillRect(snap(x + sideways - streakW / 2), y, streakW, h);
+      for (let b = 0; b < BAND_WIDTHS.length; b++) {
+        const bandW = snap(w * BAND_WIDTHS[b]);
+        if (bandW < PIXEL) continue;
+        // Inner bands drift a little on their own, so the core twists inside the stream.
+        const drift = b * 1.5 * Math.sin(flow * 0.04 + b * 2);
+        ctx.fillStyle = BAND_COLORS[b];
+        ctx.fillRect(snap(x + sway + drift - bandW / 2), y, bandW, h);
+      }
     }
 
-    // Splash: droplets jump up from the foot of the stream and fall back, fading out.
+    // Lumps carried by the flow: small, with different speeds and lanes.
+    for (let i = 0; i < BLOBS; i++) {
+      const speed = 190 + ((i * 37) % 90); // px/s
+      const phase = (clock * speed + i * 83 + x) % length;
+      const lane = ((((i * 53) % 7) - 3) / 3) * width * 0.28;
+      const h = Math.min(i % 2 === 0 ? 20 : 12, length - phase);
+      ctx.fillStyle = i % 3 === 0 ? '#b5340f' : '#fff0b0';
+      ctx.fillRect(snap(x + lane), snap(topY + phase), PIXEL, snap(h));
+    }
+
+    // Foam mound where the stream hits.
+    const pulse = 1 + 0.12 * Math.sin(clock * 14 + x);
+    const outer = snap(width * 1.8 * pulse);
+    const inner = snap(width * 1.2 * pulse);
+    ctx.fillStyle = '#ff7a2a';
+    ctx.fillRect(snap(x - outer / 2), bottomY - PIXEL, outer, PIXEL * 2);
+    ctx.fillStyle = '#ffd36b';
+    ctx.fillRect(snap(x - inner / 2), bottomY - PIXEL * 2, inner, PIXEL);
+
+    // Splash: droplets jump up from the foot and fall back, fading out.
     ctx.fillStyle = DROP_COLOR;
     for (let k = 0; k < DROPS; k++) {
       const p = (clock * 1.6 + k / DROPS + x * 0.013) % 1; // 0 = just thrown, 1 = gone
       const side = k % 2 === 0 ? 1 : -1;
-      const rise = 38 * 4 * p * (1 - p); // an arc: up to 38 px at the middle of the flight
-      ctx.globalAlpha = 1 - p;
-      ctx.fillRect(snap(x + side * (10 + 6 * k) * p), bottomY - snap(rise) - PIXEL, PIXEL, PIXEL);
+      const rise = (30 + (k % 3) * 14) * 4 * p * (1 - p); // arcs of three heights
+      const reach = width * 0.5 + 6 * k;
+      ctx.globalAlpha = (1 - p) * falls;
+      ctx.fillRect(snap(x + side * reach * (0.4 + 0.6 * p)), bottomY - snap(rise) - PIXEL, PIXEL, PIXEL);
     }
     ctx.globalAlpha = 1;
   }

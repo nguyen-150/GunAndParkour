@@ -30,6 +30,7 @@ import { LaserEffect } from '../render/LaserEffect.js';
 import { blastOnBody, createBlastResult } from '../physics/Blast.js';
 import { TILE_EMPTY, TILE_SOLID } from '../level/TileMap.js';
 import { DamageZones, ZONE_LAVA } from '../physics/DamageZones.js';
+import { Decorations } from '../render/Decorations.js';
 
 const BOSS_BOTTOM = 570; // world y of the bottom edge of the skeleton picture
 const BLAST_SHAKE = 8; // px, strength of the screen shake at the moment of an explosion
@@ -92,6 +93,7 @@ export class GameScreen {
     
     // ---- Drawing helpers and debug switches ----
     this.atmosphere = new Atmosphere(ctx); // mist and vignette gradients are created once, here
+    this.decorations = new Decorations();
     // Dark levels (the cave): a light map is multiplied over the scene. The ambient light is
     // deliberately not black, so the platforms stay visible until lava lights the room.
     this.lighting = new Lighting(undefined, '90, 62, 82');
@@ -772,6 +774,7 @@ export class GameScreen {
     // The boss's floor hands while they rise, hover and fall: BEHIND the terrain, so the floor hides them as they come up from below.
     if (hasBoss && bossFloorHands !== null) bossFloorHands.drawBehind(ctx, camera.y + camera.viewHeight + 200);    
     this.drawTiles(level, tilesetImage, camera);
+    if (!theme.dark) this.decorations.draw(ctx, level, camera, lavaClock);
     // Hands lying on the floor: AFTER the terrain, so the claws are in front of the ground. Still before the lava.
     if (hasBoss && bossFloorHands !== null) bossFloorHands.drawFront(ctx);
     if (lava !== null) lava.draw(ctx, lavaClock); // after the terrain, so rising lava covers the platforms
@@ -782,6 +785,7 @@ export class GameScreen {
     }
     if (hasBoss && bossFloorHands !== null && this.brain !== null && this.brain.flood.spout > 0) {
       // The lava pouring from the mouth of the boss during the lava flood skill.
+      this.drawLavaSpill(lavaClock, map.pixelWidth / 2, bossFloorHands.floorY, this.streamBottom(), this.brain.flood.spout);
       lavaFalls.draw(ctx, lavaClock, map.pixelWidth / 2, MOUTH_Y, this.streamBottom(), this.brain.flood.spout);
     }
     this.drawGoalMarker(bossZone);
@@ -890,23 +894,21 @@ export class GameScreen {
     this.drawBossBar(bossBarAlpha, this.boss !== null ? this.boss.healthFraction : 1); // the boss health bar fades in at the end of the cave intro
     this.drawHearts();
 
-    // Screen space: the HUD stays fixed on the screen.
-    ctx.fillStyle = '#f2f2f2';
-    ctx.font = '14px sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText(
-      `onGround: ${player.onGround}   vx: ${player.vx.toFixed(0)}   vy: ${player.vy.toFixed(0)}`,
-      40,
-      52
-    );
-    ctx.fillText(
-      `weapon: ${weapon.state.name}   reload: ${weapon.reloadTimer.toFixed(2)}s`,
-      40,
-      72
-    );
-    if (this.boss !== null) ctx.fillText(`boss health: ${this.boss.health}`, 40, 92);    
-    if (this.brain !== null) {
-      ctx.fillText(`boss skill: ${this.brain.stateName}   eyes: ${this.brain.eyeLevel.toFixed(2)}`, 40, 112);
+    // Debug text (screen space), only in the debug view (Z).
+    if (this.showZones) {
+      ctx.fillStyle = '#f2f2f2';
+      ctx.font = '14px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(
+        `onGround: ${player.onGround}   vx: ${player.vx.toFixed(0)}   vy: ${player.vy.toFixed(0)}`,
+        40,
+        52
+      );
+      ctx.fillText(`weapon: ${weapon.state.name}   reload: ${weapon.reloadTimer.toFixed(2)}s`, 40, 72);
+      if (this.boss !== null) ctx.fillText(`boss health: ${this.boss.health}`, 40, 92);
+      if (this.brain !== null) {
+        ctx.fillText(`boss skill: ${this.brain.stateName}   eyes: ${this.brain.eyeLevel.toFixed(2)}`, 40, 112);
+      }
     }
 
     // Death notice (screen space) until the player respawns.
@@ -1105,12 +1107,48 @@ export class GameScreen {
     }
   }
   
-  /** @returns {number} world y where the lava stream ends: the floor, or the lava once it covers the floor */
+    /**
+   * Lava spreading over the floor and running down its front face into the pool
+   * (world space, visual only). Complexity: O(spill width / 4); memory O(1).
+   * @param {number} clock time in seconds
+   * @param {number} x world x of the middle of the stream
+   * @param {number} floorY world y of the floor surface
+   * @param {number} surfaceY world y of the lava pool surface
+   * @param {number} spread 0 (none) to 1 (full)
+   */
+  drawLavaSpill(clock, x, floorY, surfaceY, spread) {
+    const depth = surfaceY - floorY;
+    if (depth <= 0) return; // the floor is already under the lava
+
+    const ctx = this.ctx;
+    const half = Math.round((150 * spread) / 4) * 4; // px to each side of the stream
+    for (let dx = -half; dx < half; dx += 4) {
+      const edge = Math.abs(dx) / 150; // 0 in the middle, 1 at the widest point
+      const ripple = 0.15 * Math.sin(dx * 0.11) + 0.1 * Math.sin(dx * 0.037 + clock * 2);
+      const reach = Math.max(0, Math.min(1, spread * 1.8 - edge + ripple));
+      const length = Math.round((depth * reach) / 4) * 4;
+
+      // Film on top of the floor, then the sheet running down the front face.
+      ctx.fillStyle = '#ffb347';
+      ctx.fillRect(x + dx, floorY - 4, 4, 4);
+      ctx.fillStyle = Math.sin(dx * 0.19) > 0 ? '#e8541a' : '#b5340f';
+      ctx.fillRect(x + dx, floorY, 4, length);
+
+      // A bright drop sliding down this column.
+      if (length > 12) {
+        const y = Math.floor(((clock * 60 + dx * dx * 0.7) % (length - 8)) / 4) * 4;
+        ctx.fillStyle = '#ffd36b';
+        ctx.fillRect(x + dx, floorY + y, 4, 8);
+      }
+    }
+  }
+
+  /** @returns {number} world y where the lava stream ends: the pool surface, or the floor when there is no lava */
   streamBottom() {
     const hands = this.assets.bossFloorHands ?? null;
     if (hands === null) return MOUTH_Y;
     const lava = this.lava;
-    return lava !== null && lava.active ? Math.min(hands.floorY, lava.level) : hands.floorY;
+    return lava !== null && lava.active ? lava.level : hands.floorY;
   }
 
   /** Remove the danger zone of the lava stream, if it exists. */

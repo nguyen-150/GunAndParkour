@@ -12,6 +12,22 @@ const BODY_STOPS = [
   [1, '#4a0c0c'],
 ];
 
+// Surface details: spacing in px along the pool (one item per this many px).
+const VEIN_SPACING = 90;
+const PLATE_SPACING = 130;
+const BUBBLE_SPACING = 150;
+const EMBER_SPACING = 70;
+
+/** @returns {number} v rounded to the 4 px block grid */
+function snap(v) {
+  return Math.round(v / PIXEL) * PIXEL;
+}
+
+/** @returns {number} fractional part of v, used as a cheap repeatable "random" value in [0, 1) */
+function frac(v) {
+  return v - Math.floor(v);
+}
+
 /** One light along the surface every this many px, and its radius and height above the surface. */
 const LIGHT_SPACING = 160;
 const LIGHT_RADIUS = 190;
@@ -66,7 +82,7 @@ export class Lava {
   draw(ctx, clock) {
     if (!this.active) return;
 
-    const base = Math.round(this.level / PIXEL) * PIXEL;
+    const base = snap(this.level);
     const bodyTop = base + 2 * PIXEL; // the ripples reach at most one block below `base`
 
     // Body: one rectangle, filled with the unit gradient stretched to its height.
@@ -80,18 +96,104 @@ export class Lava {
       ctx.restore();
     }
 
+    this.drawVeins(ctx, clock, base);
+
     // Surface: one column per 4 px, its top moved by the ripple (in whole blocks).
     const columns = Math.ceil((this.x1 - this.x0) / PIXEL);
     for (let j = 0; j < columns; j++) {
       const x = this.x0 + j * PIXEL;
-      const top = base + Math.round(this.waveAt(x, clock) / PIXEL) * PIXEL;
+      const top = base + snap(this.waveAt(x, clock));
       ctx.fillStyle = FLOW;
-      ctx.fillRect(x, top, PIXEL, bodyTop - top);
+      ctx.fillRect(x, top, PIXEL, Math.max(0, bodyTop - top) + PIXEL);
       ctx.fillStyle = CRUST;
       ctx.fillRect(x, top, PIXEL, PIXEL);
     }
+
+    this.drawPlates(ctx, clock, base);
+    this.drawBubbles(ctx, clock, base);
+    this.drawEmbers(ctx, clock, base);
+    ctx.globalAlpha = 1;
   }
 
+  /** Hot streaks drifting under the surface, slower and fainter when deeper. */
+  drawVeins(ctx, clock, base) {
+    const width = this.x1 - this.x0;
+    const count = Math.ceil(width / VEIN_SPACING) * 2;
+    ctx.fillStyle = '#ff9a2e';
+    for (let i = 0; i < count; i++) {
+      const depth = 16 + snap(frac(i * 0.618) * 72);
+      if (base + depth + PIXEL > this.bottom) continue;
+      const length = 16 + snap(frac(i * 0.377) * 32);
+      const speed = (i % 2 === 0 ? 14 : -10) * (1 - depth / 140);
+      const x = this.x0 + snap(frac(i * 0.7549 + (clock * speed) / width) * (width - length));
+      ctx.globalAlpha = (0.35 + 0.25 * Math.sin(clock * 1.5 + i)) * (1 - depth / 110);
+      ctx.fillRect(x, base + depth, length, PIXEL);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** Dark plates of cooled crust floating on the surface and following the ripples. */
+  drawPlates(ctx, clock, base) {
+    const width = this.x1 - this.x0;
+    const count = Math.ceil(width / PLATE_SPACING);
+    for (let i = 0; i < count; i++) {
+      const length = 24 + snap(frac(i * 0.618) * 32);
+      const start = this.x0 + snap(frac(i / count + (clock * 9) / width) * (width - length));
+      for (let dx = 0; dx < length; dx += PIXEL) {
+        const top = base + snap(this.waveAt(start + dx, clock));
+        const inner = dx > 0 && dx < length - PIXEL; // the ends are thinner
+        ctx.fillStyle = '#7a1f10';
+        ctx.fillRect(start + dx, top, PIXEL, inner ? 2 * PIXEL : PIXEL);
+      }
+    }
+  }
+
+  /** Bubbles that swell on the surface, then burst into droplets at a new place each time. */
+  drawBubbles(ctx, clock, base) {
+    const width = this.x1 - this.x0;
+    const count = Math.ceil(width / BUBBLE_SPACING);
+    for (let i = 0; i < count; i++) {
+      const time = clock * (0.45 + 0.3 * frac(i * 0.618)) + i * 0.37;
+      const p = frac(time); // 0 = born, 1 = gone
+      const spot = frac(i * 0.7549 + Math.floor(time) * 0.3819);
+      const x = this.x0 + 16 + snap(spot * (width - 32));
+      const y = base + snap(this.waveAt(x, clock));
+
+      if (p < 0.75) {
+        const size = snap(4 + 12 * (p / 0.75));
+        ctx.fillStyle = '#ff7a2a';
+        ctx.fillRect(x - size / 2, y - size / 2, size, size / 2 + PIXEL);
+        ctx.fillStyle = CRUST;
+        ctx.fillRect(x - size / 2, y - size / 2 - PIXEL, size, PIXEL);
+      } else {
+        const burst = (p - 0.75) / 0.25;
+        const lift = snap(20 * 4 * burst * (1 - burst));
+        const out = snap(6 + 14 * burst);
+        ctx.fillStyle = CRUST;
+        ctx.globalAlpha = 1 - burst;
+        ctx.fillRect(x - out, y - lift - PIXEL, PIXEL, PIXEL);
+        ctx.fillRect(x + out, y - lift - PIXEL, PIXEL, PIXEL);
+        ctx.fillRect(x, y - snap(lift * 1.5) - PIXEL, PIXEL, PIXEL);
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  /** Small sparks drifting up from the surface and fading out. */
+  drawEmbers(ctx, clock, base) {
+    const width = this.x1 - this.x0;
+    const count = Math.ceil(width / EMBER_SPACING);
+    ctx.fillStyle = '#ffb347';
+    for (let i = 0; i < count; i++) {
+      const p = frac(clock * (0.2 + 0.2 * frac(i * 0.618)) + i * 0.83);
+      const sway = 10 * Math.sin(clock * 2 + i + p * 6);
+      const x = this.x0 + snap(frac(i * 0.7549) * width + sway);
+      const y = base - snap(p * (60 + 70 * frac(i * 0.377)));
+      ctx.globalAlpha = (1 - p) * this.glow;
+      ctx.fillRect(x, y, PIXEL, PIXEL);
+    }
+  }
+  
   /**
    * Add the glow of the lava to a Lighting instance: a row of lights just
    * above the surface, flickering a little.
