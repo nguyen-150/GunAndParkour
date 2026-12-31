@@ -1,5 +1,6 @@
 // src/render/BossBackdrop.js
 // The giant skeleton boss in the background of the cave: head and shoulders, with glowing eyes.
+import { CONFIG } from '../config.js';
 
 /**
  * Eye sockets: x is measured from the middle of the sprite and y from its
@@ -91,6 +92,49 @@ export class BossBackdrop {
   }
 
   /**
+   * Build tinted copies of the head (jaw closed and open), feathered at the edge.
+   * Runs once, on the first hit.
+   */
+  buildHitFrames() {
+    const { x, y, w, h } = CONFIG.boss.head;
+    return [0, 1].map((frame) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const g = canvas.getContext('2d');
+      g.drawImage(this.strip, frame * this.frameW + this.frameW / 2 + x, this.height + y, w, h, 0, 0, w, h);
+
+      // Tint only the pixels of the skull, not the empty background.
+      g.globalCompositeOperation = 'source-atop';
+      g.fillStyle = 'rgba(255, 225, 205, 0.75)';
+      g.fillRect(0, 0, w, h);
+
+      // Fade out toward the edge, so no outline shows.
+      g.globalCompositeOperation = 'destination-in';
+      g.translate(w / 2, h / 2);
+      g.scale(w / 2, h / 2);
+      const mask = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+      mask.addColorStop(0.65, 'rgba(0, 0, 0, 1)');
+      mask.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      g.fillStyle = mask;
+      g.fillRect(-1, -1, 2, 2);
+      return canvas;
+    });
+  }
+
+  /** Flash the head. Call inside draw(), in the transform of the body. */
+  drawHit(ctx, jawOpen, hit) {
+    if (hit <= 0) return;
+    this.hitFrames ??= this.buildHitFrames();
+    const head = CONFIG.boss.head;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, hit);
+    ctx.drawImage(this.hitFrames[jawOpen ? 1 : 0], head.x, head.y);
+    ctx.restore();
+  }
+
+  
+  /**
    * Draw the skeleton in world space, breathing and swaying, with eyes that follow a target.
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} centerX world x of the middle of the skeleton
@@ -108,7 +152,8 @@ export class BossBackdrop {
     // Idle motion: a slow breath and sway; a roar adds a pulse and a shake.
     const breath = 1 + BREATH * Math.sin(clock * BREATH_SPEED);
     const sway = SWAY * Math.sin(clock * SWAY_SPEED);
-    const shake = Math.round(Math.sin(clock * 60) * ROAR_SHAKE * roar);
+    const hit = pose.hit ?? 0; // 1 right after a pellet hits the head, fading to 0
+    const shake = Math.round(Math.sin(clock * 60) * ROAR_SHAKE * roar + Math.sin(clock * 90) * 3 * hit);
 
     ctx.save();
     // Soft art: smooth scaling avoids shimmering lines while the figure breathes
@@ -123,6 +168,7 @@ export class BossBackdrop {
       -Math.round(this.frameW / 2), -this.height, this.frameW, this.height
     );
 
+    this.drawHit(ctx, jawOpen, hit);
     if (eyeLevel > 0) {
       // Where the pupils sit: toward the target, at most MAX_LOOK px from the middle of the socket.
       let lookX = 0;

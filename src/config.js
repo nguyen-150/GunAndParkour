@@ -85,7 +85,7 @@ export const CONFIG = {
     // ---- Boss: the skeleton in the cave. It is hurt only by pellets that hit its head. ----
   boss: {
     maxHealth: 1800, // pellets that must hit the head (a shotgun blast has 8, and not all of them hit)
-    hitFlash: 0.1, // s the head flashes white after a hit
+    hitFlash: 0.2, // s the head flashes white after a hit
     // Head hitbox in px, measured from the middle of the skeleton (x) and from the bottom edge of
     // its picture (y, negative = up). Estimated from the artwork; the Z debug view draws it so
     // you can tune it by eye.

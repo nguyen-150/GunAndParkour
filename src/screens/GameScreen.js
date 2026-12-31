@@ -174,31 +174,6 @@ export class GameScreen {
     ctx.fillRect(x, y, filled, 3); // highlight on top
     ctx.globalAlpha = 1;
   }
-
-  /**
-   * White flash over the head of the boss for a moment after a hit (world space).
-   * Light is added ('lighter'), so the bones glow instead of being painted over.
-   * @param {{headLeft:number, headTop:number, headWidth:number, headHeight:number, flash:number}} boss
-   */
-  drawHeadFlash(boss) {
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = 0.25 * (boss.flash / CONFIG.boss.hitFlash);
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.ellipse(
-      boss.headLeft + boss.headWidth / 2,
-      boss.headTop + boss.headHeight / 2,
-      boss.headWidth / 2,
-      boss.headHeight / 2,
-      0,
-      0,
-      Math.PI * 2
-    );
-    ctx.fill();
-    ctx.restore();
-  }
   
   /**
    * Bobbing triangle above the boss trigger zone, pointing down at it (world space).
@@ -768,9 +743,9 @@ export class GameScreen {
       bossPose.clock = performance.now() / 1000; // visual only
       bossPose.targetX = px; // the eyes follow the player (interpolated position, world space)
       bossPose.targetY = py;
+      bossPose.hit = this.boss !== null ? this.boss.flash / CONFIG.boss.hitFlash : 0;
       bossBackdrop.draw(ctx, map.pixelWidth / 2, BOSS_BOTTOM, bossPose);
     }
-    if (this.boss !== null && this.boss.flash > 0) this.drawHeadFlash(this.boss);
     // The boss's floor hands while they rise, hover and fall: BEHIND the terrain, so the floor hides them as they come up from below.
     if (hasBoss && bossFloorHands !== null) bossFloorHands.drawBehind(ctx, camera.y + camera.viewHeight + 200);    
     this.drawTiles(level, tilesetImage, camera);
