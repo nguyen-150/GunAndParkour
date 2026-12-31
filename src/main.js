@@ -17,6 +17,8 @@ import { TuningPanel } from './render/TuningPanel.js';
 import { PlayerAnimator } from './render/PlayerAnimator.js';
 import { GameScreen } from './screens/GameScreen.js';
 import { BossFloorHands } from './render/BossFloorHands.js';
+import { EventBus } from './core/EventBus.js';
+import { AudioManager } from './audio/AudioManager.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -105,7 +107,14 @@ const tracers = new TracerSystem();
 const weapon = new Weapon(gameScreen.map, tracers); // map lets pellet rays stop at walls
 
 // Hand the objects created above over to the screen, which runs the simulation.
-gameScreen.bind({ camera, input, player, weapon, tracers, animator, levels });
+// ---- Audio: listens to game events, so the game code never calls it directly ----
+const events = new EventBus();
+const audio = new AudioManager();
+// Each event has the same name as the sound it triggers.
+for (const name of ['shot', 'reload', 'hurt', 'bossHit', 'laser', 'explosion', 'thud']) {
+  events.on(name, () => audio.play(name));
+}
+gameScreen.bind({ camera, input, player, weapon, tracers, animator, levels, events });
 gameScreen.makeLava(); // lava pool of the first level (null when it has none)
 
 // ---- Pictures. All optional: the game still runs without them. ----

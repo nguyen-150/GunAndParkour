@@ -79,6 +79,7 @@ export class GameScreen {
     this.hasBoss = false; // true on levels with the skeleton boss in the background
     this.escape = new EscapeSequence();
     this.bossDeath = new BossDeath();
+    this.events = parts.events;
 
     // ---- Lava and the opening scene of the boss cave (timeline in CaveIntro.js) ----
     this.lava = null; // null on levels without a `lava_pool` zone
@@ -639,7 +640,9 @@ export class GameScreen {
    */
   update(dt) {
     const { player, weapon, input, camera, animator } = this; // objects that are never replaced
+    const wasReady = weapon.isReady;
     weapon.update(dt);
+    if (!wasReady && weapon.isReady) this.events.emit('reload');
     this.tracers.update(dt);
     this.health.update(dt); // counts the invulnerability down
     this.spawnAge += dt;
@@ -683,6 +686,7 @@ export class GameScreen {
       this.escape.update(dt, player, this.map.pixelWidth);
       this.blastShake = Math.max(this.blastShake, 0.08);
       if (this.escape.boom) {
+        this.events.emit('explosion');
         this.blastShake = 0.6;
         this.smoke.burst(EXIT_X - 60, EXIT_Y, 40);
       }
@@ -703,6 +707,7 @@ export class GameScreen {
       return;
     }
 
+    const heartsBefore = this.health.hearts; // to detect damage from any source in this step
     // Boss attacks: tell the brain where the player is, then advance its skills.
     const brain = this.brain;
     if (brain !== null) {
@@ -728,7 +733,13 @@ export class GameScreen {
     if (input.mouseDown) {
       const dx = camera.screenToWorldX(input.mouseX) - weapon.handX(player);
       const dy = camera.screenToWorldY(input.mouseY) - weapon.handY(player);
-      if (weapon.fire(player, dx, dy)) animator.onShot();
+      const bossHealth = this.boss !== null ? this.boss.health : 0;
+      if (weapon.fire(player, dx, dy)) {
+        animator.onShot();
+        this.events.emit('shot');
+        // One sound per shot, however many pellets hit the head.
+        if (this.boss !== null && this.boss.health < bossHealth) this.events.emit('bossHit');
+      }
     }
 
     player.update(dt, input, this.collision);
@@ -756,6 +767,7 @@ export class GameScreen {
     }
 
     // Boss trigger: start the scripted scene the moment the player steps into the zone.
+    if (this.health.hearts < heartsBefore) this.events.emit('hurt');
     if (this.bossZone !== null && !player.dead) {
       const inside = this.level.overlapsZone('boss_trigger', player);
       if (inside && !this.wasInsideBossZone) {
@@ -1155,6 +1167,8 @@ export class GameScreen {
     }
 
     laserFx.fire(this.eyeA.x, this.eyeA.y, this.eyeB.x, this.eyeB.y, ex, ey);
+    this.events.emit('laser');
+    this.events.emit('explosion');
     this.blastShake = BLAST_SHAKE_TIME;
 
     // The blast pushes the player away; inside the inner radius it also costs a heart.
@@ -1223,6 +1237,7 @@ export class GameScreen {
 
   /** A hand has hit the floor: the screen shakes and dust rises. */
   onHandLanded(x, floorY) {
+    this.events.emit('thud');
     this.blastShake = BLAST_SHAKE_TIME;
     this.smoke.burst(x, floorY, 16);
   }
