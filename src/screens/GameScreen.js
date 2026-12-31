@@ -31,6 +31,8 @@ import { blastOnBody, createBlastResult } from '../physics/Blast.js';
 import { TILE_EMPTY, TILE_SOLID } from '../level/TileMap.js';
 import { DamageZones, ZONE_LAVA } from '../physics/DamageZones.js';
 import { Decorations } from '../render/Decorations.js';
+import { EscapeSequence, EXIT_X, EXIT_Y } from '../level/EscapeSequence.js';
+import { BossDeath } from '../entities/boss/BossDeath.js';
 
 const BOSS_BOTTOM = 570; // world y of the bottom edge of the skeleton picture
 const BLAST_SHAKE = 8; // px, strength of the screen shake at the moment of an explosion
@@ -75,6 +77,8 @@ export class GameScreen {
     this.background = null;
     this.parallax = null;
     this.hasBoss = false; // true on levels with the skeleton boss in the background
+    this.escape = new EscapeSequence();
+    this.bossDeath = new BossDeath();
 
     // ---- Lava and the opening scene of the boss cave (timeline in CaveIntro.js) ----
     this.lava = null; // null on levels without a `lava_pool` zone
@@ -371,6 +375,8 @@ export class GameScreen {
     this.placeFloorHands();
     this.zones.clear(); // a new level starts without temporary hazards
     this.stream = null;
+    this.escape.reset();
+    this.bossDeath.reset();
   }
 
   /** Build the lava pool of the current level from its `lava_pool` zone (null when there is none). */
@@ -659,6 +665,7 @@ export class GameScreen {
         this.spawnAge = 0;
         if (this.brain !== null) this.brain.timer = SPAWN_BOSS_WAIT;
         weapon.reset();
+        this.escape.restart();
         animator.reset();
       }
       return;
@@ -669,6 +676,18 @@ export class GameScreen {
       player.update(dt, this.noInput, this.collision);
       animator.update(dt, player);
       if (player.onGround) this.startGrabScene();
+      return;
+    }
+    // The way out is being blown open: the player only watches.
+    if (this.escape.cutscene) {
+      this.escape.update(dt, player, this.map.pixelWidth);
+      this.blastShake = Math.max(this.blastShake, 0.08);
+      if (this.escape.boom) {
+        this.blastShake = 0.6;
+        this.smoke.burst(EXIT_X - 60, EXIT_Y, 40);
+      }
+      player.update(dt, this.noInput, this.collision);
+      animator.update(dt, player);
       return;
     }
     // Scripted scenes: no input, no firing, and nothing can kill the player.
@@ -714,7 +733,14 @@ export class GameScreen {
 
     player.update(dt, input, this.collision);
     animator.update(dt, player); // after the move, so it sees the resolved position
-
+    
+    if (this.boss !== null && this.boss.dead && !this.escape.active) this.updateBossDeath(dt);
+    this.escape.update(dt, player, this.map.pixelWidth);
+    if (this.escape.active && !this.escape.escaped) this.blastShake = Math.max(this.blastShake, 0.06); // quake
+    if (this.escape.overlaps(player)) {
+      this.health.kill();
+      player.die(true);
+    }
     // Check after moving and collision, so the position is already resolved.
     if (this.hazards.check(player) !== 0) {
       this.health.kill(); // spikes and pits are not survivable
@@ -766,7 +792,8 @@ export class GameScreen {
     // Follow the interpolated player position so the camera does not jitter.
     const px = player.prevX + (player.x - player.prevX) * alpha + player.width / 2;
     const py = player.prevY + (player.y - player.prevY) * alpha + player.height / 2;
-    camera.follow(px, py, map.pixelWidth, map.pixelHeight);
+    const pan = this.escape.pan; // the camera looks at the doorway during the escape cutscene
+    camera.follow(px + (EXIT_X - px) * pan, py + (EXIT_Y - py) * pan, map.pixelWidth, map.pixelHeight);
     const lavaClock = performance.now() / 1000; // visual only: ripples and flicker
 
     // Opening scene of the boss cave: sample the timeline at the interpolated scene time and
@@ -833,7 +860,7 @@ export class GameScreen {
       bossPose.targetX = px; // the eyes follow the player (interpolated position, world space)
       bossPose.targetY = py;
       bossPose.hit = this.boss !== null ? this.boss.flash / CONFIG.boss.hitFlash : 0;
-      bossBackdrop.draw(ctx, map.pixelWidth / 2, BOSS_BOTTOM, bossPose);
+      bossBackdrop.draw(ctx, map.pixelWidth / 2, BOSS_BOTTOM + this.bossDeath.sink, bossPose);
     }
     // The boss's floor hands while they rise, hover and fall: BEHIND the terrain, so the floor hides them as they come up from below.
     if (hasBoss && bossFloorHands !== null) bossFloorHands.drawBehind(ctx, camera.y + camera.viewHeight + 200);    
@@ -842,6 +869,7 @@ export class GameScreen {
     // Hands lying on the floor: AFTER the terrain, so the claws are in front of the ground. Still before the lava.
     if (hasBoss && bossFloorHands !== null) bossFloorHands.drawFront(ctx);
     if (lava !== null) lava.draw(ctx, lavaClock); // after the terrain, so rising lava covers the platforms
+    this.escape.draw(ctx, lavaClock, map.pixelHeight);
     if (hasBoss && fallsFlow > 0) {
       for (let i = 0; i < 2; i++) {
         lavaFalls.draw(ctx, lavaClock, fallsSpots[i].x, 0, this.fallsBottom(fallsSpots[i]), fallsFlow);
@@ -937,7 +965,8 @@ export class GameScreen {
     // Dark levels: a light map (ambient darkness plus colored lights) is multiplied over the scene.
     if (theme.dark) {
       lighting.begin(canvas.width, canvas.height, ambientLevel);
-      this.laserFx.addLights(lighting, camera); // the explosion lights the cave for a moment      
+      this.laserFx.addLights(lighting, camera); // the explosion lights the cave for a moment
+      this.escape.addLights(lighting, camera);
       if (lava !== null) lava.addLights(lighting, camera, lavaClock);
       if (hasBoss && fallsFlow > 0) {
         for (let i = 0; i < 2; i++) {
@@ -951,7 +980,7 @@ export class GameScreen {
         // Both eyes shine with the same flicker as their drawing.
         const brightness = bossBackdrop.eyeBrightness(bossPose.clock, bossPose.eyeLevel);
         for (let i = 0; i < 2; i++) {
-          bossBackdrop.eyePosition(i, map.pixelWidth / 2, BOSS_BOTTOM, eyePos);
+          bossBackdrop.eyePosition(i, map.pixelWidth / 2, BOSS_BOTTOM + this.bossDeath.sink, eyePos);
           lighting.addLight('eye', eyePos.x - camera.x, eyePos.y - camera.y, 260, brightness);
         }
       }
@@ -992,6 +1021,13 @@ export class GameScreen {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
 
+    if (this.escape.escaped) {
+      ctx.fillStyle = '#ffd36b';
+      ctx.font = 'bold 32px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('ESCAPED!', canvas.width / 2, canvas.height / 3);
+      ctx.textAlign = 'left';
+    }
     // Death notice (screen space) until the player respawns.
     if (player.dead) {
       ctx.fillStyle = '#ff6b6b';
@@ -1066,6 +1102,24 @@ export class GameScreen {
       }
     }
     ctx.globalAlpha = 1;
+  }
+
+  /** Play the death of the boss; when it ends, the escape begins. */
+  updateBossDeath(dt) {
+    const { bossDeath: death, boss, bossPose: pose } = this;
+    if (death.update(dt)) {
+      this.smoke.burst(boss.headLeft + boss.headWidth * death.spotX, boss.headTop + boss.headHeight * death.spotY);
+      boss.flash = CONFIG.boss.hitFlash;
+      this.blastShake = BLAST_SHAKE_TIME;
+    }
+    pose.jawOpen = true;
+    pose.roar = 1 - death.progress;
+    pose.eyeLevel = 1 - death.progress;
+    this.bossBarAlpha = 1 - death.progress;
+    if (death.done && this.player.onGround) {
+      this.player.vx = 0;
+      this.escape.start(this.level);
+    }
   }
   
   /**
