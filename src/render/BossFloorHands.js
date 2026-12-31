@@ -11,14 +11,13 @@ const FRAMES = 2;
  * built at another height, everything is scaled by `k` (the real height divided by 180).
  */
 const BUILT_HEIGHT = 180;
-const HAND_CX = 96; // x of the middle of the hand inside its frame
 const LIFTED_TIP_Y = 143; // y of the lowest fingertips of the lifted hand
 const PLANTED_TIP_Y = 180; // y of the lowest claws of the planted hand (the bottom of the frame)
 const SURFACE_Y = 48; // y of the top of the back of the planted hand: where the player stands
 
 const HOVER_GAP = 50; // px between the fingertips of a hovering hand and the floor
 const HAND_OFFSET_TILES = 7; // each hand stands this many tiles from the middle of the room
-const SURFACE_ROWS = 3; // the solid block under the back of the hand is this many tiles high (96 px)
+const SURFACE_ROWS = 4; // the solid block under the back of the hand is this many tiles high (128 px)
 const PLANTED_AT = 1.99; // a hand value from this up counts as lying on the floor
 
 /**
@@ -131,39 +130,63 @@ export class BossFloorHands {
   }
 
   /**
-   * Draw both hands in world space, after the terrain.
+   * Draw the hands that are not on the floor yet: rising, hovering or falling. Call it BEFORE the
+   * terrain, so the floor hides them while they come up from below it.
    * @param {CanvasRenderingContext2D} ctx
-   * @param {number} hideY world y of the fingertips when a hand is hidden: below the bottom of the view
+   * @param {number} hideY world y below which a hidden hand stays: under the bottom of the view
    */
-  draw(ctx, hideY) {
-    this.drawHand(ctx, this.valueL, this.xL, false, hideY);
-    this.drawHand(ctx, this.valueR, this.xR, true, hideY);
+  drawBehind(ctx, hideY) {
+    this.drawHand(ctx, this.valueL, this.xL, false, hideY, false);
+    this.drawHand(ctx, this.valueR, this.xR, true, hideY, false);
   }
 
-  /** Draw one hand: the lifted picture on its way up and down, the planted one once it lies on the floor. */
-  drawHand(ctx, value, centerX, mirrored, hideY) {
+  /**
+   * Draw the hands that lie on the floor. Call it AFTER the terrain, so the claws are in front of the ground.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  drawFront(ctx) {
+    this.drawHand(ctx, this.valueL, this.xL, false, 0, true);
+    this.drawHand(ctx, this.valueR, this.xR, true, 0, true);
+  }
+
+  /**
+   * Draw one hand, but only in its own pass: the ones lying on the floor in the front pass, the others
+   * in the back pass. The lifted picture is drawn upside down (fingers up, palm to the viewer), so the
+   * hand rises from below the screen fingers first, hovers, and falls like that; the planted picture
+   * (claws dug into the floor) takes over once it lies on the floor.
+   */
+  drawHand(ctx, value, centerX, mirrored, hideY, front) {
     if (value <= 0.001) return; // out of view
+    const planted = value >= PLANTED_AT;
+    if (planted !== front) return; // this hand is drawn in the other pass
     const k = this.k;
+    const tipLength = LIFTED_TIP_Y * k; // from the wrist to the fingertips of the lifted hand
     let frame;
-    let top; // world y of the top of the picture
-    if (value >= PLANTED_AT) {
+    let originY; // world y of the wrist (lifted, upside down) or of the top of the picture (planted)
+    let upsideDown = false;
+    if (planted) {
       frame = FRAME_PLANTED;
-      top = this.floorY + this.sink - PLANTED_TIP_Y * k;
+      originY = this.floorY + this.sink - PLANTED_TIP_Y * k;
     } else {
       frame = FRAME_LIFTED;
-      const hover = this.floorY - HOVER_GAP; // fingertips of the hovering hand
-      // 0 to 1: rise from below the screen to the hover; 1 to 2: fall from the hover to the floor.
-      const tip = value <= 1 ? hideY + (hover - hideY) * value : hover + (this.floorY - hover) * (value - 1);
-      top = tip - LIFTED_TIP_Y * k;
+      upsideDown = true;
+      const hoverWrist = this.floorY - HOVER_GAP; // the wrist is the lowest point of the hovering hand
+      const hiddenWrist = hideY + tipLength; // the whole hand is below hideY
+      originY =
+        value <= 1
+          ? hiddenWrist + (hoverWrist - hiddenWrist) * value // rising: fingers lead
+          : hoverWrist + (this.floorY - hoverWrist) * (value - 1); // falling: the wrist reaches the floor at 2
     }
 
     ctx.save();
-    ctx.translate(Math.round(centerX), Math.round(top));
+    ctx.imageSmoothingEnabled = false; // keep pixel art crisp
+    ctx.translate(Math.round(centerX), Math.round(originY));
     if (mirrored) ctx.scale(-1, 1); // the right hand is the mirrored picture
+    if (upsideDown) ctx.scale(1, -1); // flip the picture top to bottom: the wrist is now at the bottom
     ctx.drawImage(
       this.strip,
       frame * this.frameW, 0, this.frameW, this.strip.height,
-      -Math.round(HAND_CX * k), 0, this.frameW, this.strip.height
+      -Math.round(this.frameW / 2), 0, this.frameW, this.strip.height
     );
     ctx.restore();
   }

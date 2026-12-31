@@ -28,10 +28,16 @@ import { Boss } from '../entities/boss/Boss.js';
 import { BossBrain } from '../entities/boss/BossBrain.js';
 import { LaserEffect } from '../render/LaserEffect.js';
 import { blastOnBody, createBlastResult } from '../physics/Blast.js';
+import { TILE_EMPTY, TILE_SOLID } from '../level/TileMap.js';
+import { DamageZones, ZONE_LAVA } from '../physics/DamageZones.js';
 
 const BOSS_BOTTOM = 570; // world y of the bottom edge of the skeleton picture
 const BLAST_SHAKE = 8; // px, strength of the screen shake at the moment of an explosion
 const BLAST_SHAKE_TIME = 0.3; // s the shake lasts
+const FLOOD_DEPTH = 40; // px the lava covers the floor with at the top of the lava flood skill
+const MOUTH_Y = BOSS_BOTTOM - 240; // world y where the lava pours out of the boss's mouth (estimated from the artwork)
+const STREAM_WIDTH = 84; // px, width of the lava stream at full flow (the same as LavaFalls draws)
+const STREAM_MIN = 0.15; // the danger zone of the stream exists from this much flow on
 const KNOCK_UP = 700; // px/s upward speed when lava hurts the player
 const KNOCK_SIDE = 250; // px/s sideways speed, away from the middle of the pool
 
@@ -103,6 +109,14 @@ export class GameScreen {
     this.eyeA = { x: 0, y: 0 }; // world positions of the two eyes, reused
     this.eyeB = { x: 0, y: 0 };
     this.blastShake = 0; // seconds of screen shake left after an explosion
+    
+    // ---- Boss skill 2: the two hands that lie on the floor while lava floods the room ----
+    this.handBlocks = [false, false]; // true while the solid tiles of the left / right hand are written into the map
+    this.handRect = { x: 0, y: 0, width: 0, height: 0 }; // reused: the solid block of a hand
+    this.handTiles = { col0: 0, col1: 0, row0: 0, row1: 0 }; // reused: the same block as map tiles
+    this.floodLavaOn = false; // true while the lava is above its resting level because of the flood skill
+    this.zones = new DamageZones(); // temporary rectangular hazards (here: the lava stream)
+    this.stream = null; // the zone of the lava stream while it flows
 
     // Pictures and helpers made from them; filled by setAssets(). All optional.
     this.assets = {
@@ -112,10 +126,11 @@ export class GameScreen {
       gunSprite: null,
       grabHand: null,
       bossBackdrop: null,
+      bossFloorHands: null,
     };
 
     // Pose of the skeleton, updated every frame and reused (nothing is allocated).
-    this.bossPose = { clock: 0, eyeLevel: 1, jawOpen: false, roar: 0, targetX: null, targetY: 0 };  
+    this.bossPose = { clock: 0, eyeLevel: 1, jawOpen: false, roar: 0, targetX: null, targetY: 0, pupils: 1 };
     
     // ---- Parts given by main.js through bind() ----
     this.camera = null;
@@ -370,12 +385,16 @@ export class GameScreen {
     this.hasBoss = def.boss === true;
     this.boss = this.hasBoss ? new Boss() : null; // a fresh boss with full health    
     this.brain = this.hasBoss ? new BossBrain() : null;
+    this.placeFloorHands();
+    this.zones.clear(); // a new level starts without temporary hazards
+    this.stream = null;
   }
 
   /** Build the lava pool of the current level from its `lava_pool` zone (null when there is none). */
   makeLava() {
     const zone = this.level.getZone('lava_pool');
     this.lavaZone = zone;
+    this.floodLavaOn = false; // a new pool starts at its resting level
     this.lava =
       zone === null
         ? null
@@ -441,7 +460,8 @@ export class GameScreen {
 
   /** Start the opening scene of the boss cave. The player has no control until it ends. */
   startIntro() {
-    if (this.brain !== null) this.brain.reset(); // the fight starts again from resting    
+    if (this.brain !== null) this.brain.reset(); // the fight starts again from resting
+    this.endStream();
     this.findFallsSpots();
     this.bossPose.eyeLevel = 0; // everything starts dark and quiet
     this.bossPose.jawOpen = false;
@@ -566,7 +586,8 @@ export class GameScreen {
     this.health.update(dt); // counts the invulnerability down
     this.smoke.update(dt);
     this.laserFx.update(dt);
-    if (this.blastShake > 0) this.blastShake = Math.max(0, this.blastShake - dt);    
+    if (this.blastShake > 0) this.blastShake = Math.max(0, this.blastShake - dt);
+    this.updateFloorHands(); // before the returns below, so the hands always follow the brain
     if (this.boss !== null) {
       this.boss.setPosition(this.map.pixelWidth / 2, BOSS_BOTTOM); // before firing: the shot reads the hitbox
       this.boss.update(dt);
@@ -577,7 +598,8 @@ export class GameScreen {
       player.update(dt, input, this.collision);
       if (player.canRespawn) {
         this.health.reset();
-        if (this.brain !== null) this.brain.reset(); // a charge in progress is cancelled        
+        if (this.brain !== null) this.brain.reset(); // a charge in progress is cancelled
+        this.endStream();
         player.respawn(this.level.spawnX, this.level.spawnY);
         weapon.reset();
         animator.reset();
@@ -600,15 +622,25 @@ export class GameScreen {
 
     // Boss attacks: tell the brain where the player is, then advance its skills.
     const brain = this.brain;
-    if (brain !== null && !this.boss.dead) {
-      brain.playerX = player.x + player.width / 2;
-      brain.playerY = player.y + player.height / 2;
-      brain.update(dt);
-      this.bossPose.eyeLevel = brain.eyeLevel; // the glow of the eyes is the warning of the laser
-      this.bossPose.jawOpen = brain.jawOpen;
-      if (brain.shot) this.fireLaser();
-    }    
-
+    if (brain !== null) {
+      if (this.boss.dead) {
+        // A dead boss stops whatever it was doing: the hands leave the floor, the lava goes down, the stream stops.
+        if (brain.state !== brain.idle) brain.reset();
+        this.updateFloodLava();
+        this.endStream();
+      } else {
+        brain.playerX = player.x + player.width / 2;
+        brain.playerY = player.y + player.height / 2;
+        brain.update(dt);
+        this.bossPose.eyeLevel = brain.eyeLevel; // the glow of the eyes is the warning of the laser
+        this.bossPose.jawOpen = brain.jawOpen;
+        this.bossPose.pupils = brain.flood.pupils; // 0 during the lava flood: the eyes are empty
+        this.updateFloodLava();
+        this.updateStream();
+        if (brain.shot) this.fireLaser();
+      }
+    }
+    
     // Fire before moving the player, so the recoil is applied in this very step.
     if (input.mouseDown) {
       const dx = camera.screenToWorldX(input.mouseX) - weapon.handX(player);
@@ -627,6 +659,10 @@ export class GameScreen {
       this.smoke.burst(player.x + player.width / 2, this.lava.level); // smoke rises from the surface
       if (this.health.dead) player.die(true); // the last heart: sink into the lava
       else this.knockFromLava();
+    } else if (this.zones.check(player) !== 0 && this.health.hurt()) {
+      this.smoke.burst(player.x + player.width / 2, player.y + player.height); // the lava stream burns
+      if (this.health.dead) player.die();
+      else this.knockFromStream();
     }
 
     // Boss trigger: start the scripted scene the moment the player steps into the zone.
@@ -649,6 +685,7 @@ export class GameScreen {
    */
   setAssets(assets) {
     this.assets = assets;
+    this.placeFloorHands(); // the pictures arrive after the first level was applied
   }
 
   /**
@@ -660,7 +697,7 @@ export class GameScreen {
     const { ctx, canvas, camera, player, input, animator, weapon, tracers } = this; // never replaced
     const { grabScene, introScene, introPose, bossPose, lavaFalls, fallsSpots, grabSpot, atmosphere, lighting, eyePos } = this;
     const { map, level, tilesetImage, bossZone, theme, background, parallax, hasBoss, lava } = this; // read-only for this frame
-    const { playerSprite, runStrip, airStrip, gunSprite, grabHand, bossBackdrop } = this.assets;
+    const { playerSprite, runStrip, airStrip, gunSprite, grabHand, bossBackdrop, bossFloorHands } = this.assets;
 
     // Follow the interpolated player position so the camera does not jitter.
     const px = player.prevX + (player.x - player.prevX) * alpha + player.width / 2;
@@ -731,13 +768,21 @@ export class GameScreen {
       bossPose.targetY = py;
       bossBackdrop.draw(ctx, map.pixelWidth / 2, BOSS_BOTTOM, bossPose);
     }
-    if (this.boss !== null && this.boss.flash > 0) this.drawHeadFlash(this.boss);    
+    if (this.boss !== null && this.boss.flash > 0) this.drawHeadFlash(this.boss);
+    // The boss's floor hands while they rise, hover and fall: BEHIND the terrain, so the floor hides them as they come up from below.
+    if (hasBoss && bossFloorHands !== null) bossFloorHands.drawBehind(ctx, camera.y + camera.viewHeight + 200);    
     this.drawTiles(level, tilesetImage, camera);
+    // Hands lying on the floor: AFTER the terrain, so the claws are in front of the ground. Still before the lava.
+    if (hasBoss && bossFloorHands !== null) bossFloorHands.drawFront(ctx);
     if (lava !== null) lava.draw(ctx, lavaClock); // after the terrain, so rising lava covers the platforms
     if (hasBoss && fallsFlow > 0) {
       for (let i = 0; i < 2; i++) {
         lavaFalls.draw(ctx, lavaClock, fallsSpots[i].x, 0, this.fallsBottom(fallsSpots[i]), fallsFlow);
       }
+    }
+    if (hasBoss && bossFloorHands !== null && this.brain !== null && this.brain.flood.spout > 0) {
+      // The lava pouring from the mouth of the boss during the lava flood skill.
+      lavaFalls.draw(ctx, lavaClock, map.pixelWidth / 2, MOUTH_Y, this.streamBottom(), this.brain.flood.spout);
     }
     this.drawGoalMarker(bossZone);
     if (this.showZones) {
@@ -760,7 +805,21 @@ export class GameScreen {
         ctx.lineTo(brain.targetX, brain.targetY + r);
         ctx.stroke();
         ctx.lineWidth = 1;
-      }      
+      }
+      if (hasBoss && bossFloorHands !== null) {
+        // Debug (Z): the solid block of each hand (green), where the player can stand.
+        ctx.strokeStyle = 'rgba(120, 255, 120, 0.9)';
+        for (let s = -1; s <= 1; s += 2) {
+          const r = bossFloorHands.blockRect(s, this.handRect);
+          ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.width - 1, r.height - 1);
+        }
+      }
+      // Debug (Z): every danger zone in orange (the lava stream), to tune MOUTH_Y and STREAM_WIDTH.
+      const zs = this.zones.pool.items;
+      ctx.strokeStyle = 'rgba(255, 160, 60, 0.95)';
+      for (let i = 0; i < zs.length; i++) {
+        if (zs[i].active) ctx.strokeRect(zs[i].x + 0.5, zs[i].y + 0.5, zs[i].width - 1, zs[i].height - 1);
+      }
     }    
     ctx.imageSmoothingEnabled = false; // keep pixel art crisp (resizing the canvas resets this)
     const facing = camera.screenToWorldX(input.mouseX) < px ? -1 : 1; // face the mouse
@@ -809,6 +868,9 @@ export class GameScreen {
         for (let i = 0; i < 2; i++) {
           lavaFalls.addLights(lighting, camera, lavaClock, fallsSpots[i].x, 0, this.fallsBottom(fallsSpots[i]), fallsFlow);
         }
+      }
+      if (hasBoss && bossFloorHands !== null && this.brain !== null && this.brain.flood.spout > 0) {
+        lavaFalls.addLights(lighting, camera, lavaClock, map.pixelWidth / 2, MOUTH_Y, this.streamBottom(), this.brain.flood.spout);
       }
       if (hasBoss && bossBackdrop !== null) {
         // Both eyes shine with the same flicker as their drawing.
@@ -865,13 +927,40 @@ export class GameScreen {
     }
   }
   
-  /** Throw the player up and out of the lava pool, toward the nearer edge. */
+  /**
+   * Throw the player up and out of the lava, toward the nearer edge of the pool. During the lava
+   * flood the way out is a hand of the boss, so then the player is thrown toward the nearer hand.
+   */
   knockFromLava() {
     const { player, lava } = this;
-    const middle = (lava.x0 + lava.x1) / 2;
-    const side = player.x + player.width / 2 < middle ? -1 : 1;
+    const hands = this.assets.bossFloorHands ?? null;
+    const x = player.x + player.width / 2;
+    let side;
+    if (hands !== null && this.floodLavaOn) {
+      const target = Math.abs(x - hands.xL) < Math.abs(x - hands.xR) ? hands.xL : hands.xR;
+      side = x < target ? 1 : -1;
+    } else {
+      const middle = (lava.x0 + lava.x1) / 2;
+      side = x < middle ? -1 : 1;
+    }
     player.vy = -KNOCK_UP;
     player.vx = side * KNOCK_SIDE;
+  }
+
+  /**
+   * Raise and lower the lava with the lava flood skill: `brain.flood.rise` goes from 0 (resting level)
+   * to 1 (FLOOD_DEPTH px above the floor). Does nothing unless the skill has moved the lava, so the
+   * debug key V and the cave intro keep working. The last write puts the lava exactly back at rest.
+   */
+  updateFloodLava() {
+    const lava = this.lava;
+    const hands = this.assets.bossFloorHands ?? null;
+    if (lava === null || hands === null) return;
+    const rise = this.brain.flood.rise;
+    if (rise <= 0 && !this.floodLavaOn) return; // nothing to do
+    this.floodLavaOn = rise > 0;
+    const flooded = hands.floorY - FLOOD_DEPTH; // lava level at the top of the flood
+    lava.level = this.lavaRest + (flooded - this.lavaRest) * rise;
   }
 
   /**
@@ -941,5 +1030,127 @@ export class GameScreen {
       player.vy += blast.vy;
       if (blast.damaged && this.health.hurt() && this.health.dead) player.die();
     }
+  }
+
+  /**
+   * Choose where the boss's two floor hands stand, and let the boss use the lava flood skill
+   * only when it has the picture for the hands. Called when a level is applied and when the
+   * pictures arrive, whichever comes second.
+   */
+  placeFloorHands() {
+    const hands = this.assets.bossFloorHands ?? null;
+    const brain = this.brain;
+    if (brain !== null) {
+      brain.skills = hands !== null ? [brain.laser, brain.lavaFlood] : [brain.laser];
+      brain.lastSkill = -1;
+    }
+    this.handBlocks[0] = false; // a new map has none of the blocks
+    this.handBlocks[1] = false;
+    if (hands === null || brain === null || this.map === null) return;
+
+    // The floor under the middle of the room: the first solid tile found going down that column.
+    const map = this.map;
+    const col = map.worldToTile(map.pixelWidth / 2);
+    let row = 0;
+    while (row < map.height && !map.isSolid(col, row)) row++;
+    const floorY = row < map.height ? row * map.tileSize : BOSS_BOTTOM - 90;
+    hands.place(map.pixelWidth / 2, floorY, map.tileSize);
+    console.log('Boss floor hands placed, floor y =', hands.floorY);
+  }
+
+  /**
+   * Follow the lava flood skill: the hands move with the brain, solid blocks appear in the map
+   * while a hand lies on the floor and go away when it leaves, a landing shakes the screen.
+   */
+  updateFloorHands() {
+    const hands = this.assets.bossFloorHands ?? null;
+    const brain = this.brain;
+    if (hands === null || brain === null) return;
+
+    hands.update(brain.flood.handL, brain.flood.handR);
+    if (hands.landedL) this.onHandLanded(hands.xL, hands.floorY);
+    if (hands.landedR) this.onHandLanded(hands.xR, hands.floorY);
+
+    for (let i = 0; i < 2; i++) {
+      const side = i === 0 ? -1 : 1;
+      const planted = hands.isPlanted(side);
+      if (planted === this.handBlocks[i]) continue; // nothing changed for this hand
+      this.handBlocks[i] = planted;
+      const t = hands.blockTiles(side, this.handTiles);
+      for (let row = t.row0; row <= t.row1; row++) {
+        for (let col = t.col0; col <= t.col1; col++) this.map.setTile(col, row, planted ? TILE_SOLID : TILE_EMPTY);
+      }
+      if (planted) this.liftPlayerOnto(hands.blockRect(side, this.handRect));
+    }
+  }
+
+  /** A hand has hit the floor: the screen shakes and dust rises. */
+  onHandLanded(x, floorY) {
+    this.blastShake = BLAST_SHAKE_TIME;
+    this.smoke.burst(x, floorY, 16);
+  }
+
+  /**
+   * If the player stands where a block has just become solid, put the player on top of it,
+   * so the player is never stuck inside it.
+   * @param {{x:number, y:number, width:number, height:number}} rect the new solid block
+   */
+  liftPlayerOnto(rect) {
+    const p = this.player;
+    if (p.dead) return;
+    if (p.x < rect.x + rect.width && p.x + p.width > rect.x && p.y < rect.y + rect.height && p.y + p.height > rect.y) {
+      p.y = rect.y - p.height;
+      p.prevY = p.y; // no interpolation from inside the block
+      p.vy = 0;
+    }
+  }
+  
+  /** @returns {number} world y where the lava stream ends: the floor, or the lava once it covers the floor */
+  streamBottom() {
+    const hands = this.assets.bossFloorHands ?? null;
+    if (hands === null) return MOUTH_Y;
+    const lava = this.lava;
+    return lava !== null && lava.active ? Math.min(hands.floorY, lava.level) : hands.floorY;
+  }
+
+  /** Remove the danger zone of the lava stream, if it exists. */
+  endStream() {
+    if (this.stream !== null) {
+      this.zones.remove(this.stream);
+      this.stream = null;
+    }
+  }
+
+  /**
+   * The stream of lava from the mouth of the boss during the lava flood skill. Its danger zone is
+   * a rectangle under the mouth, as wide as the stream that is drawn, from the mouth down to the
+   * floor (or to the lava once it covers the floor): whoever stands under the head is burned.
+   * Complexity: O(1) per step; the zone comes from a pool, so nothing is allocated.
+   */
+  updateStream() {
+    const spout = this.brain.flood.spout;
+    if (this.assets.bossFloorHands == null || spout < STREAM_MIN) {
+      this.endStream();
+      return;
+    }
+    let zone = this.stream;
+    if (zone === null) {
+      zone = this.zones.add(ZONE_LAVA, 0, 0, 0, 0);
+      this.stream = zone;
+      if (zone === null) return; // pool full: the stream is then only a picture
+    }
+    const width = STREAM_WIDTH * spout;
+    zone.x = this.map.pixelWidth / 2 - width / 2;
+    zone.y = MOUTH_Y;
+    zone.width = width;
+    zone.height = Math.max(0, this.streamBottom() - MOUTH_Y);
+  }
+
+  /** Throw the player out of the lava stream: sideways, away from its middle, and up. */
+  knockFromStream() {
+    const { player, map } = this;
+    const side = player.x + player.width / 2 < map.pixelWidth / 2 ? -1 : 1;
+    player.vy = -KNOCK_UP;
+    player.vx = side * KNOCK_SIDE;
   }
 }

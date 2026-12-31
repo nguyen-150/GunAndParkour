@@ -99,9 +99,11 @@ export class BossBackdrop {
    *   clock = time in seconds (visual only); eyeLevel = 0 dark to 1 lit; jawOpen = roar frame;
    *   roar = 0 to 1 pulse and shake; targetX/targetY = world point the eyes look at (targetX null = straight ahead).
    *   Pass the same object every frame: nothing is allocated here.
+   *   pupils = 1 normal eyes to 0 empty sockets (optional, default 1): only the small moving pupils fade, the halos stay.
    */
   draw(ctx, centerX, bottomY, pose) {
     const { clock, eyeLevel, jawOpen, roar, targetX, targetY } = pose;
+    const pupils = pose.pupils ?? 1; // 1 = normal eyes, 0 = empty sockets (no pupils)
 
     // Idle motion: a slow breath and sway; a roar adds a pulse and a shake.
     const breath = 1 + BREATH * Math.sin(clock * BREATH_SPEED);
@@ -151,10 +153,11 @@ export class BossBackdrop {
         ctx.fillRect(-1, -1, 2, 2);
         ctx.restore();
       }
-      // ...and the small bright pupils move to look at the target.
-      ctx.globalAlpha = alpha;
-      for (let i = 0; i < EYES.length; i++) {
-        ctx.save();
+
+      // ...and the small bright pupils move to look at the target. They fade away with `pupils`.
+      ctx.globalAlpha = alpha * pupils;
+      for (let i = 0; pupils > 0.01 && i < EYES.length; i++) {
+      ctx.save();
         ctx.translate(EYES[i].x + lookX, -this.height + EYES[i].y + lookY);
         ctx.scale(PUPIL_RADIUS, PUPIL_RADIUS);
         ctx.fillRect(-1, -1, 2, 2);
