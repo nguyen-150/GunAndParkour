@@ -41,6 +41,10 @@ const STREAM_WIDTH = 84; // px, width of the lava stream at full flow (the same 
 const STREAM_MIN = 0.15; // the danger zone of the stream exists from this much flow on
 const KNOCK_UP = 700; // px/s upward speed when lava hurts the player
 const KNOCK_SIDE = 250; // px/s sideways speed, away from the middle of the pool
+const BOSS_RESPAWN_X = 384; // world x of the feet when coming back in the boss cave
+const SPAWN_PROTECT = 2; // s of invulnerability after a respawn
+const SPAWN_BOSS_WAIT = 3.5; // s the boss rests after a respawn
+const DEATH_FADE = 0.4; // s to fade to black, and back
 
 /** Pixel heart, 7 x 6 cells: X = filled. Drawn with fillRect, like the rest of the art. */
 const HEART = ['.XX.XX.', 'XXXXXXX', 'XXXXXXX', '.XXXXX.', '..XXX..', '...X...'];
@@ -56,6 +60,7 @@ export class GameScreen {
     this.ctx = ctx;
     this.canvas = canvas;
     this.aimHit = createRayHit(); // reused every frame, so aiming allocates nothing
+    this.spawnAge = Infinity; // seconds since the last respawn
 
     // ---- State of the level being played (filled by applyLevel / applyTheme) ----
     this.currentName = null; // name of the level being played
@@ -631,6 +636,7 @@ export class GameScreen {
     weapon.update(dt);
     this.tracers.update(dt);
     this.health.update(dt); // counts the invulnerability down
+    this.spawnAge += dt;
     this.smoke.update(dt);
     this.laserFx.update(dt);
     if (this.blastShake > 0) this.blastShake = Math.max(0, this.blastShake - dt);
@@ -646,8 +652,12 @@ export class GameScreen {
       if (player.canRespawn) {
         this.health.reset();
         if (this.brain !== null) this.brain.reset(); // a charge in progress is cancelled
+        if (this.boss !== null && !this.boss.dead) this.boss.reset(); // a new attempt starts with a full health boss
         this.endStream();
-        player.respawn(this.level.spawnX, this.level.spawnY);
+        player.respawn(this.hasBoss ? BOSS_RESPAWN_X : this.level.spawnX, this.level.spawnY);
+        this.health.invulnerableTimer = SPAWN_PROTECT;
+        this.spawnAge = 0;
+        if (this.brain !== null) this.brain.timer = SPAWN_BOSS_WAIT;
         weapon.reset();
         animator.reset();
       }
@@ -906,6 +916,12 @@ export class GameScreen {
     );
     if (gunSprite !== null && !player.dead && !playerGrabbed) this.drawGun(gunSprite, animator, handX, handY, aimAngle);
 
+    if (this.spawnAge < 0.6) {
+      const k = 1 - this.spawnAge / 0.6; // 1 at the respawn, 0 at the end
+      const width = Math.round(36 * k);
+      ctx.fillStyle = `rgba(255, 240, 190, ${0.7 * k})`;
+      ctx.fillRect(Math.round(px - width / 2), Math.round(py - 160), width, Math.round(160 + player.height / 2));
+    }
     tracers.render(ctx);
     this.smoke.render(ctx); // inside the camera transform: smoke lives in world space
     this.laserFx.render(ctx); // beams, flash, ring and sparks, still in world space
@@ -966,6 +982,14 @@ export class GameScreen {
       if (this.brain !== null) {
         ctx.fillText(`boss skill: ${this.brain.stateName}   eyes: ${this.brain.eyeLevel.toFixed(2)}`, 40, 112);
       }
+    }
+
+    const deathFade = player.dead
+      ? 1 - player.respawnTimer / DEATH_FADE
+      : 1 - this.spawnAge / DEATH_FADE;
+    if (deathFade > 0) {
+      ctx.fillStyle = `rgba(0, 0, 0, ${Math.min(1, deathFade)})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
 
     // Death notice (screen space) until the player respawns.
